@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="purple_200">#B282B1FF</color>
+    <color name="purple_500">#82B1FF</color>
+    <color name="purple_700">#FF3700B3</color>
+    <color name="teal_200">#A7FFEB</color>
+    <color name="teal_700">#FF018786</color>
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+
+    <!-- Цвета для размеров -->
+    <color name="size_s_yellow">#FFE57F</color>
+    <color name="size_m_blue">#82B1FF</color>
+    <color name="size_l_red">#FF8A80</color>
+    <color name="size_xl_green">#CCFF90</color>
+    <color name="size_default">#F5F5F5</color>
+
+    <!-- Цвета шапок вкладок -->
+    <color name="header_cells">#5C9CE6</color>
+    <color name="header_size_grid">#66BB6A</color>
+    <color name="header_sales">#E57373</color>
+
+    <!-- Цвет шторки навигации -->
+    <color name="nav_drawer_header">#757575</color>
+    <color name="nav_drawer_selected">#BDBDBD</color>
+</resources>

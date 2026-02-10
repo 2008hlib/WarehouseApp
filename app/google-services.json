@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "378634305316",
+    "project_id": "cells-4-0",
+    "storage_bucket": "cells-4-0.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:378634305316:android:4221728103d4e3bdd2bdb1",
+        "android_client_info": {
+          "package_name": "com.example.warehouseapp"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyA0I9n-74UhvnGuRw5ga8qjlifZR_Jyy2M"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
