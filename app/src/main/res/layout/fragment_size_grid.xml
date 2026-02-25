@@ -56,7 +56,16 @@
             android:layout_height="wrap_content"
             android:orientation="vertical"
             android:padding="16dp">
-
+            <!-- Статус -->
+            <TextView
+                android:id="@+id/statusTextView"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Файл не завантажено"
+                android:textSize="14sp"
+                android:textColor="#666666"
+                android:gravity="right"
+                android:layout_marginBottom="24dp" />
             <!-- Строка поиска -->
             <LinearLayout
                 android:layout_width="match_parent"
@@ -102,16 +111,7 @@
                 android:text="📋 Підсорт"
                 android:textSize="18sp" />
 
-            <!-- Статус -->
-            <TextView
-                android:id="@+id/statusTextView"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="Файл не завантажено"
-                android:textSize="14sp"
-                android:textColor="#666666"
-                android:gravity="center"
-                android:layout_marginBottom="24dp" />
+
 
             <!-- Разделитель -->
             <View

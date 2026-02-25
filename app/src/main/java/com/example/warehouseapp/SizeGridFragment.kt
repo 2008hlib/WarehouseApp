@@ -1,6 +1,8 @@
 package com.example.warehouseapp
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.GradientDrawable
@@ -35,7 +37,17 @@ class SizeGridFragment : Fragment() {
         const val PREFS_NAME = "SizeGridPrefs"
         const val EXCEL_DATA = "excel_data"
         const val SUBSORT_DATA = "subsort_data"
+        const val EXCEL_FILE_NAME = "excel_file_name"
     }
+
+    data class SubsortItem(
+        val article: String,
+        val size: String,
+        var quantity: Int,
+        var cell: String,
+        var comment: String = "",
+        var isDone: Boolean = false
+    )
 
     private val barcodeToArticle = mutableMapOf<String, String>()
     private val articleToSizes = mutableMapOf<String, MutableList<SizeItem>>()
@@ -144,10 +156,7 @@ class SizeGridFragment : Fragment() {
                             findAndOpenCell(article)
                         }
                     }
-                    2 -> {
-                        // Уже в размерной сетке — просто ищем
-                        searchByBarcodeOrArticle(article)
-                    }
+                    2 -> searchByBarcodeOrArticle(article)
                     3 -> searchInInternet(article)
                 }
             }
@@ -155,8 +164,8 @@ class SizeGridFragment : Fragment() {
     }
 
     private fun copyToClipboard(text: String) {
-        val clipboard = requireContext().getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-        val clip = android.content.ClipData.newPlainText("article", text)
+        val clipboard = requireContext().getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clip = ClipData.newPlainText("article", text)
         clipboard.setPrimaryClip(clip)
         Toast.makeText(requireContext(), "✓ Скопійовано: $text", Toast.LENGTH_SHORT).show()
     }
@@ -164,7 +173,7 @@ class SizeGridFragment : Fragment() {
     private fun searchInInternet(article: String) {
         val normalizedArticle = normalizeArticleForSearch(article)
         val url = "https://www.google.com/search?q=$normalizedArticle"
-        val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
         startActivity(intent)
     }
 
@@ -190,7 +199,13 @@ class SizeGridFragment : Fragment() {
     private fun openFilePicker() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
-            type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            type = "*/*"
+            putExtra(
+                Intent.EXTRA_MIME_TYPES, arrayOf(
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", // xlsx
+                    "application/vnd.ms-excel" // xls
+                )
+            )
         }
         startActivityForResult(intent, PICK_EXCEL_FILE)
     }
@@ -202,9 +217,21 @@ class SizeGridFragment : Fragment() {
         }
     }
 
+    private fun getFileName(uri: Uri): String {
+        var name = "невідомий файл"
+        requireContext().contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val index = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                if (index >= 0) name = cursor.getString(index)
+            }
+        }
+        return name
+    }
+
     private fun loadExcelFile(uri: Uri) {
         try {
-            statusTextView.text = "Завантаження файлу..."
+            val fileName = getFileName(uri)
+            statusTextView.text = "Завантаження..."
 
             val inputStream: InputStream? = requireContext().contentResolver.openInputStream(uri)
             val workbook = WorkbookFactory.create(inputStream)
@@ -243,7 +270,11 @@ class SizeGridFragment : Fragment() {
             workbook.close()
             inputStream?.close()
 
-            statusTextView.text = "Завантажено записів: $loadedRows"
+            // Сохраняем имя файла
+            requireContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit().putString(EXCEL_FILE_NAME, fileName).apply()
+
+            statusTextView.text = "Завантажено файл: $fileName"
             Toast.makeText(requireContext(), "Файл успішно завантажено!", Toast.LENGTH_SHORT).show()
 
             saveDatabase()
@@ -414,62 +445,59 @@ class SizeGridFragment : Fragment() {
         }
 
         try {
-            val prefs = requireContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val savedData = prefs.getString(SUBSORT_DATA, "") ?: ""
-            val items = mutableMapOf<String, MutableList<String>>()
+            val prefs = requireContext().getSharedPreferences("WarehouseAppPrefs", Context.MODE_PRIVATE)
+            val savedData = prefs.getString("subsort_data_v3", "") ?: ""
+            val items = mutableListOf<SubsortItem>()
 
             if (savedData.isNotEmpty()) {
                 savedData.split("\n").forEach { line ->
                     if (line.isNotEmpty()) {
                         val parts = line.split("|")
                         if (parts.size >= 3) {
-                            val cellPart = if (parts.size >= 4) parts[3] else ""
-                            items.getOrPut(parts[0]) { mutableListOf() }.add("${parts[1]}|${parts[2]}|$cellPart")
+                            val art = parts[0]
+                            val sz = parts[1]
+                            val qty = parts[2].toIntOrNull() ?: 1
+                            val cl = if (parts.size >= 4) parts[3] else ""
+                            val cmt = if (parts.size >= 5) parts[4] else ""
+                            val done = if (parts.size >= 6) parts[5] == "1" else false
+                            items.add(SubsortItem(art, sz, qty, cl, cmt, done))
                         }
                     }
                 }
             }
 
             var found = false
-            items[article]?.let { sizeList ->
-                for (i in sizeList.indices) {
-                    val parts = sizeList[i].split("|")
-                    if (parts.size >= 2 && parts[0] == size) {
-                        val newQty = (parts[1].toIntOrNull() ?: 0) + 1
-                        val existingCell = if (parts.size >= 3) parts[2] else cell
-                        sizeList[i] = "$size|$newQty|$existingCell"
-                        found = true
-                        break
-                    }
+            for (i in items.indices) {
+                if (items[i].article == article && items[i].size == size) {
+                    items[i] = items[i].copy(
+                        quantity = items[i].quantity + 1,
+                        cell = if (items[i].cell.isEmpty()) cell else items[i].cell
+                    )
+                    found = true
+                    break
                 }
             }
 
             if (!found) {
-                items.getOrPut(article) { mutableListOf() }.add("$size|1|$cell")
+                items.add(SubsortItem(article, size, 1, cell, "", false))
             }
 
             val dataBuilder = StringBuilder()
-            items.forEach { (art, sizeList) ->
-                sizeList.forEach { sizeData ->
-                    val parts = sizeData.split("|")
-                    if (parts.size >= 2) {
-                        val cellPart = if (parts.size >= 3) parts[2] else ""
-                        dataBuilder.append("$art|${parts[0]}|${parts[1]}|$cellPart\n")
-                    }
-                }
+            items.forEach { item ->
+                val doneFlag = if (item.isDone) "1" else "0"
+                dataBuilder.append("${item.article}|${item.size}|${item.quantity}|${item.cell}|${item.comment}|$doneFlag\n")
             }
 
-            prefs.edit().putString(SUBSORT_DATA, dataBuilder.toString()).apply()
+            prefs.edit()
+                .putString("subsort_data_v3", dataBuilder.toString())
+                .commit()
 
-            var displayQty = 1
-            items[article]?.forEach { sizeData ->
-                val parts = sizeData.split("|")
-                if (parts.size >= 2 && parts[0] == size) displayQty = parts[1].toIntOrNull() ?: 1
-            }
+            val displayQty = items.find { it.article == article && it.size == size }?.quantity ?: 1
             Toast.makeText(requireContext(), "✓ Додано: $article ($size) x$displayQty", Toast.LENGTH_SHORT).show()
 
         } catch (e: Exception) {
             Toast.makeText(requireContext(), "Помилка: ${e.message}", Toast.LENGTH_LONG).show()
+            e.printStackTrace()
         }
     }
 
@@ -503,6 +531,9 @@ class SizeGridFragment : Fragment() {
 
     private fun loadSavedDatabase() {
         try {
+            barcodeToArticle.clear()
+            articleToSizes.clear()
+
             val prefs = requireContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val jsonString = prefs.getString(EXCEL_DATA, null)
 
@@ -527,7 +558,14 @@ class SizeGridFragment : Fragment() {
                 articleToSizes[key] = sizesList
             }
 
-            statusTextView.text = "Завантажено з пам'яті: ${barcodeToArticle.size} записів"
+            // Показываем имя сохранённого файла
+            val savedFileName = prefs.getString(EXCEL_FILE_NAME, null)
+            statusTextView.text = if (savedFileName != null) {
+                "Завантажено файл: $savedFileName"
+            } else {
+                "Файл не завантажено"
+            }
+
         } catch (e: Exception) {
             statusTextView.text = "Помилка завантаження бази"
             e.printStackTrace()

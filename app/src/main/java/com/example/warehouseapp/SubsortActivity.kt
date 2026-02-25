@@ -27,8 +27,8 @@ class SubsortActivity : AppCompatActivity() {
     private lateinit var subsortAdapter: SubsortAdapter
 
     companion object {
-        const val PREFS_NAME = "SizeGridPrefs"
-        const val SUBSORT_DATA = "subsort_data"
+        const val PREFS_NAME = "WarehouseAppPrefs"
+        const val SUBSORT_DATA = "subsort_data_v3"  // Новое имя!
     }
 
     data class SubsortItem(
@@ -135,10 +135,11 @@ class SubsortActivity : AppCompatActivity() {
             var hasChanges = false
 
             subsortItems.forEachIndexed { index, item ->
-                // Ищем точное совпадение
+                // Якщо комірка вже заповнена вручну — не чіпаємо
+                if (item.cell.isNotEmpty()) return@forEachIndexed
+
                 var newCell = articleToCells[item.article]
 
-                // Ищем частичное совпадение
                 if (newCell == null) {
                     for ((storedArticle, cellId) in articleToCells) {
                         if (storedArticle.contains(item.article, ignoreCase = true) ||
@@ -169,11 +170,14 @@ class SubsortActivity : AppCompatActivity() {
 
         subsortItems.forEach { item ->
             val doneFlag = if (item.isDone) "1" else "0"
-            dataBuilder.append("${item.article}|${item.size}|${item.quantity}|${item.cell}|${item.comment}|$doneFlag\n")
+            val comment = item.comment.replace("|", "").replace("\n", " ")  // Защита от спецсимволов
+            dataBuilder.append("${item.article}|${item.size}|${item.quantity}|${item.cell}|$comment|$doneFlag\n")
         }
 
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putString(SUBSORT_DATA, dataBuilder.toString()).apply()
+        prefs.edit()
+            .putString(SUBSORT_DATA, dataBuilder.toString())
+            .commit()  // commit вместо apply для гарантированного сохранения
     }
 
     private fun sortAndSave() {
@@ -332,7 +336,34 @@ class SubsortActivity : AppCompatActivity() {
             .setNegativeButton("Скасувати", null)
             .show()
     }
+    private fun showEditCellDialog(position: Int) {
+        val item = subsortItems[position]
+        val input = EditText(this)
+        input.setText(item.cell)
+        input.hint = "Комірка"
+        input.imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+        input.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
 
+        val dialog = AlertDialog.Builder(this)
+            .setView(input)
+            .create()
+
+        input.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE) {
+                val newCell = input.text.toString().trim().uppercase()
+                subsortItems[position] = item.copy(cell = newCell)
+                saveData()
+                sortItems()
+                subsortAdapter.notifyDataSetChanged()
+                dialog.dismiss()
+                true
+            } else {
+                false
+            }
+        }
+
+        dialog.show()
+    }
     private fun findCell(item: SubsortItem) {
         if (item.cell.isNotEmpty()) {
             openCell(item.cell, item.article)
@@ -385,6 +416,10 @@ class SubsortActivity : AppCompatActivity() {
             val sizeTextView: TextView = view.findViewById(R.id.sizeTextView)
             val quantityTextView: TextView = view.findViewById(R.id.quantityTextView)
             val cellTextView: TextView = view.findViewById(R.id.cellTextView)
+            // Клик по ячейке для редактирования
+            cellTextView.setOnClickListener {
+                showEditCellDialog(position)
+            }
             val doneCheckBox: CheckBox = view.findViewById(R.id.doneCheckBox)
 
             numberTextView.text = (position + 1).toString()
