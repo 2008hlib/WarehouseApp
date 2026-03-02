@@ -2,7 +2,7 @@ package com.example.warehouseapp
 
 import android.content.Intent
 import android.os.Bundle
-import android.widget.ImageButton
+import android.widget.LinearLayout
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.drawerlayout.widget.DrawerLayout
@@ -13,6 +13,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var drawerLayout: DrawerLayout
     private lateinit var navigationView: NavigationView
+    private lateinit var navDrawer: LinearLayout
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -20,9 +21,11 @@ class MainActivity : AppCompatActivity() {
 
         // Инициализируем FirebaseManager с кодом склада
         FirebaseManager.init(this)
+        GoogleSheetsSync.startPolling()
 
         drawerLayout = findViewById(R.id.drawerLayout)
         navigationView = findViewById(R.id.navigationView)
+        navDrawer = findViewById(R.id.navDrawer)
 
         navigationView.setNavigationItemSelectedListener { menuItem ->
             when (menuItem.itemId) {
@@ -42,12 +45,14 @@ class MainActivity : AppCompatActivity() {
                     loadFragment(ReceivingFragment())
                     menuItem.isChecked = true
                 }
-                R.id.nav_logout -> {
-                    showLogoutConfirmDialog()
-                }
             }
             drawerLayout.closeDrawers()
             true
+        }
+
+        findViewById<LinearLayout>(R.id.nav_logout_container).setOnClickListener {
+            drawerLayout.closeDrawers()
+            showLogoutConfirmDialog()
         }
 
         // Проверяем, нужно ли открыть размерную сетку
@@ -80,7 +85,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     fun openDrawer() {
-        drawerLayout.openDrawer(navigationView)
+        drawerLayout.openDrawer(navDrawer)
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        GoogleSheetsSync.stopPolling()
     }
 
     private fun showLogoutConfirmDialog() {

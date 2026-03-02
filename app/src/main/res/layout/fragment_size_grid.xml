@@ -179,6 +179,29 @@
 
             </LinearLayout>
 
+            <!-- Зображення артикулу -->
+            <FrameLayout
+                android:id="@+id/articleImageContainer"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="16dp"
+                android:background="#F5F5F5"
+                android:visibility="gone">
+
+                <ImageView
+                    android:id="@+id/articleImageView"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:scaleType="centerCrop" />
+
+                <ProgressBar
+                    android:id="@+id/articleImageProgress"
+                    android:layout_width="56dp"
+                    android:layout_height="56dp"
+                    android:layout_gravity="center" />
+
+            </FrameLayout>
+
             <!-- Разделитель -->
             <View
                 android:layout_width="match_parent"

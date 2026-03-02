@@ -6,6 +6,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.view.LayoutInflater
@@ -13,25 +15,66 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.*
 import androidx.appcompat.app.AlertDialog
+import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
+import com.bumptech.glide.Glide
+import com.bumptech.glide.load.DataSource
+import com.bumptech.glide.load.engine.GlideException
+import com.bumptech.glide.request.RequestListener
+import com.bumptech.glide.request.target.Target
 import org.apache.poi.ss.usermodel.WorkbookFactory
+import org.json.JSONObject
 import java.io.InputStream
+import java.net.URL
+import kotlin.concurrent.thread
 
 class SalesFragment : Fragment() {
 
+    // ── Список ──────────────────────────────────────────────────────
     private lateinit var menuButton: ImageButton
     private lateinit var loadExcelButton: ImageButton
+    private lateinit var toggleViewButton: ImageButton
     private lateinit var statusTextView: TextView
     private lateinit var resultsListView: ListView
     private lateinit var loadingOverlay: LinearLayout
     private lateinit var loadingTextView: TextView
     private lateinit var selectAllCheckBox: CheckBox
+    private lateinit var listModeContainer: LinearLayout
 
+    // ── Картка ──────────────────────────────────────────────────────
+    private lateinit var cardModeContainer: LinearLayout
+    private lateinit var cardCounterTextView: TextView
+    private lateinit var cardArticleTextView: TextView
+    private lateinit var cardCellTextView: TextView
+    private lateinit var cardSalesSizeTextView: TextView
+    private lateinit var cardSalesQtyTextView: TextView
+    private lateinit var cardImageContainer: FrameLayout
+    private lateinit var cardImageView: ImageView
+    private lateinit var cardImageProgress: ProgressBar
+    private lateinit var cardSizesLayout: LinearLayout
+    private lateinit var doneButton: Button
+
+    // ── Дані ────────────────────────────────────────────────────────
     private val salesResults = mutableListOf<SaleResult>()
     private val checkedItems = mutableSetOf<Int>()
     private lateinit var salesAdapter: SalesAdapter
-
     private val PICK_EXCEL_FILE = 3
+
+    // Унікальні артикули для режиму картки
+    private val cardArticles = mutableListOf<String>()
+    private var cardCurrentIndex = 0
+    private var isCardMode = false
+
+    // Дані розмірної сітки
+    private data class SizeItem(val size: String, val quantity: Int)
+    private val articleToSizes = mutableMapOf<String, MutableList<SizeItem>>()
+
+    // Картинки
+    private var imageUrls: List<String> = emptyList()
+    private var currentImageIndex = 0
+    private val imageUrlCache = object : LinkedHashMap<String, List<String>>(20, 0.75f, true) {
+        override fun removeEldestEntry(eldest: Map.Entry<String, List<String>>) = size > 20
+    }
 
     data class SaleResult(
         val article: String,
@@ -48,55 +91,310 @@ class SalesFragment : Fragment() {
 
         menuButton = view.findViewById(R.id.menuButton)
         loadExcelButton = view.findViewById(R.id.loadExcelButton)
+        toggleViewButton = view.findViewById(R.id.toggleViewButton)
         statusTextView = view.findViewById(R.id.statusTextView)
         resultsListView = view.findViewById(R.id.resultsListView)
         loadingOverlay = view.findViewById(R.id.loadingOverlay)
         loadingTextView = view.findViewById(R.id.loadingTextView)
         selectAllCheckBox = view.findViewById(R.id.selectAllCheckBox)
+        listModeContainer = view.findViewById(R.id.listModeContainer)
+
+        cardModeContainer = view.findViewById(R.id.cardModeContainer)
+        cardCounterTextView = view.findViewById(R.id.cardCounterTextView)
+        cardArticleTextView = view.findViewById(R.id.cardArticleTextView)
+        cardCellTextView = view.findViewById(R.id.cardCellTextView)
+        cardSalesSizeTextView = view.findViewById(R.id.cardSalesSizeTextView)
+        cardSalesQtyTextView = view.findViewById(R.id.cardSalesQtyTextView)
+        cardImageContainer = view.findViewById(R.id.cardImageContainer)
+        cardImageView = view.findViewById(R.id.cardImageView)
+        cardImageProgress = view.findViewById(R.id.cardImageProgress)
+        cardSizesLayout = view.findViewById(R.id.cardSizesLayout)
+        doneButton = view.findViewById(R.id.doneButton)
 
         salesAdapter = SalesAdapter(requireContext(), salesResults, checkedItems)
         resultsListView.adapter = salesAdapter
 
-        menuButton.setOnClickListener {
-            (activity as? MainActivity)?.openDrawer()
-        }
+        menuButton.setOnClickListener { (activity as? MainActivity)?.openDrawer() }
+        loadExcelButton.setOnClickListener { openFilePicker() }
 
-        loadExcelButton.setOnClickListener {
-            openFilePicker()
+        toggleViewButton.setOnClickListener {
+            if (salesResults.isEmpty()) {
+                Toast.makeText(requireContext(), "Спочатку завантажте файл", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            if (isCardMode) switchToListMode() else switchToCardMode()
         }
 
         selectAllCheckBox.setOnCheckedChangeListener { _, isChecked ->
-            if (isChecked) {
-                for (i in salesResults.indices) {
-                    checkedItems.add(i)
-                }
-            } else {
-                checkedItems.clear()
-            }
+            if (isChecked) salesResults.indices.forEach { checkedItems.add(it) }
+            else checkedItems.clear()
             updateStatus()
             salesAdapter.notifyDataSetChanged()
         }
 
-        resultsListView.setOnItemClickListener { _, _, position, _ ->
-            showEditDialog(position)
+        resultsListView.setOnItemClickListener { _, _, position, _ -> showEditDialog(position) }
+        resultsListView.setOnItemLongClickListener { _, _, position, _ ->
+            showItemOptionsDialog(position); true
         }
 
-        resultsListView.setOnItemLongClickListener { _, _, position, _ ->
-            showItemOptionsDialog(position)
-            true
+        cardImageView.setOnClickListener {
+            if (imageUrls.isNotEmpty()) loadCardImageAtIndex((currentImageIndex + 1) % imageUrls.size)
+        }
+
+        doneButton.setOnClickListener {
+            val article = cardArticles.getOrNull(cardCurrentIndex) ?: return@setOnClickListener
+            // Позначаємо всі позиції цього артикулу як знайдені
+            salesResults.forEachIndexed { i, result ->
+                if (result.article == article) checkedItems.add(i)
+            }
+            salesAdapter.notifyDataSetChanged()
+            // Переходимо до наступного
+            if (cardCurrentIndex + 1 < cardArticles.size) {
+                cardCurrentIndex++
+                showCardAt(cardCurrentIndex)
+            } else {
+                updateStatus()
+                Toast.makeText(requireContext(), "✓ Всі артикули переглянуто!", Toast.LENGTH_LONG).show()
+                switchToListMode()
+            }
+            updateStatus()
         }
     }
+
     override fun onResume() {
         super.onResume()
-        if (salesResults.isNotEmpty()) {
-            updateCellsFromFirebase()
+        if (salesResults.isNotEmpty()) updateCellsFromFirebase()
+    }
+
+    // ────────────────────────────────────────────────────────────────
+    // Перемикання режимів
+    // ────────────────────────────────────────────────────────────────
+
+    private fun switchToCardMode() {
+        isCardMode = true
+        loadSizesFromPrefs()
+        cardArticles.clear()
+        cardArticles.addAll(salesResults.map { it.article }.distinct())
+
+        // Починаємо з першого непозначеного артикулу
+        val firstUnchecked = cardArticles.indexOfFirst { article ->
+            salesResults.none { it.article == article && checkedItems.contains(salesResults.indexOf(it)) }
+        }
+        cardCurrentIndex = if (firstUnchecked >= 0) firstUnchecked else 0
+
+        listModeContainer.visibility = View.GONE
+        cardModeContainer.visibility = View.VISIBLE
+        toggleViewButton.setImageResource(android.R.drawable.ic_menu_agenda)
+
+        showCardAt(cardCurrentIndex)
+    }
+
+    private fun switchToListMode() {
+        isCardMode = false
+        listModeContainer.visibility = View.VISIBLE
+        cardModeContainer.visibility = View.GONE
+        toggleViewButton.setImageResource(android.R.drawable.ic_menu_slideshow)
+        cardImageContainer.visibility = View.GONE
+        updateStatus()
+        salesAdapter.notifyDataSetChanged()
+    }
+
+    private fun showCardAt(index: Int) {
+        val article = cardArticles.getOrNull(index) ?: return
+
+        // Лічильник
+        cardCounterTextView.text = "${index + 1} / ${cardArticles.size}"
+
+        // Артикул і комірка (з Google Sheets)
+        cardArticleTextView.text = article
+        val cell = GoogleSheetsSync.getCellForArticle(article)
+            ?: salesResults.firstOrNull { it.article == article }?.cellId ?: ""
+        cardCellTextView.text = cell.ifEmpty { "—" }
+
+        // Розмір і кількість з файлу продажів
+        val salesForArticle = salesResults.filter { it.article == article }
+        val salesSizes = salesForArticle.map { it.size }.filter { it.isNotEmpty() }.distinct()
+        cardSalesSizeTextView.text = salesSizes.joinToString(", ").ifEmpty { "—" }
+        val qty = salesForArticle.size
+        cardSalesQtyTextView.text = "$qty шт"
+        cardSalesQtyTextView.setTextColor(
+            if (qty >= 2) Color.RED else Color.BLACK
+        )
+
+        // Розміри
+        cardSizesLayout.removeAllViews()
+        val sizes = getSizesForArticle(article)
+        val sortedSizes = sizes.sortedWith(compareBy { getSizeOrder(it.size) })
+        for (sizeItem in sortedSizes) addCardSizeRow(sizeItem.size, sizeItem.quantity)
+
+        // Картинка
+        loadCardImage(article)
+
+        updateStatus()
+    }
+
+    // ────────────────────────────────────────────────────────────────
+    // Розміри
+    // ────────────────────────────────────────────────────────────────
+
+    private fun getSizesForArticle(article: String): List<SizeItem> {
+        // Спочатку з розмірної сітки (якщо завантажена)
+        val gridSizes = articleToSizes[article]
+        if (!gridSizes.isNullOrEmpty()) return gridSizes
+
+        // Інакше — агрегуємо з файлу продажів
+        return salesResults
+            .filter { it.article == article && it.size.isNotEmpty() }
+            .groupBy { it.size }
+            .map { (size, items) -> SizeItem(size, items.size) }
+    }
+
+    private fun loadSizesFromPrefs() {
+        try {
+            articleToSizes.clear()
+            val prefs = requireContext().getSharedPreferences("SizeGridPrefs", Context.MODE_PRIVATE)
+            val jsonString = prefs.getString("excel_data", null) ?: return
+            val json = JSONObject(jsonString)
+            val articleJson = json.optJSONObject("articleToSizes") ?: return
+            articleJson.keys().forEach { key ->
+                val sizesArray = articleJson.getJSONArray(key)
+                val list = mutableListOf<SizeItem>()
+                for (i in 0 until sizesArray.length()) {
+                    val obj = sizesArray.getJSONObject(i)
+                    list.add(SizeItem(obj.getString("size"), obj.getInt("quantity")))
+                }
+                articleToSizes[key] = list
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun addCardSizeRow(size: String, quantity: Int) {
+        val rowLayout = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 8, 0, 8) }
+            setPadding(16, 24, 16, 24)
+        }
+
+        val backgroundColor = when (size.uppercase()) {
+            "S"  -> ContextCompat.getColor(requireContext(), R.color.size_s_yellow)
+            "M"  -> ContextCompat.getColor(requireContext(), R.color.size_m_blue)
+            "L"  -> ContextCompat.getColor(requireContext(), R.color.size_l_red)
+            "XL" -> ContextCompat.getColor(requireContext(), R.color.size_xl_green)
+            else -> ContextCompat.getColor(requireContext(), R.color.size_default)
+        }
+
+        rowLayout.background = GradientDrawable().apply {
+            setColor(backgroundColor)
+            setStroke(3, ContextCompat.getColor(requireContext(), android.R.color.darker_gray))
+            cornerRadius = 8f
+        }
+
+        rowLayout.addView(TextView(requireContext()).apply {
+            text = size
+            textSize = 24f
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        rowLayout.addView(TextView(requireContext()).apply {
+            text = "$quantity шт"
+            textSize = 24f
+        })
+
+        cardSizesLayout.addView(rowLayout)
+    }
+
+    private fun getSizeOrder(size: String): Double {
+        return when (size.uppercase()) {
+            "XXS" -> 1.0; "XS" -> 2.0; "S" -> 3.0; "M" -> 4.0
+            "L" -> 5.0; "XL" -> 6.0; "XXL" -> 7.0; "XXXL" -> 8.0
+            else -> size.toDoubleOrNull()?.let { it + 1000.0 } ?: 9999.0
         }
     }
+
+    // ────────────────────────────────────────────────────────────────
+    // Картинки
+    // ────────────────────────────────────────────────────────────────
+
+    private fun loadCardImage(article: String) {
+        cardImageContainer.visibility = View.GONE
+        imageUrls = emptyList()
+        currentImageIndex = 0
+
+        imageUrlCache[article]?.let { cached ->
+            showCardImageUrls(cached)
+            return
+        }
+
+        thread {
+            try {
+                val query = Uri.encode(article)
+                val connection = URL("https://www.bing.com/images/async?q=$query&first=1&count=10").openConnection()
+                connection.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+                connection.connectTimeout = 4000
+                connection.readTimeout = 4000
+
+                val inputStream = connection.getInputStream()
+                val buffer = ByteArray(150_000)
+                var totalRead = 0
+                while (totalRead < buffer.size) {
+                    val n = inputStream.read(buffer, totalRead, buffer.size - totalRead)
+                    if (n == -1) break
+                    totalRead += n
+                }
+                inputStream.close()
+                val html = String(buffer, 0, totalRead)
+
+                val regex = Regex("""&quot;murl&quot;:&quot;(https://[^&]+)""")
+                val urls = regex.findAll(html).map { it.groupValues[1] }.toList()
+
+                if (urls.isNotEmpty()) imageUrlCache[article] = urls
+
+                activity?.runOnUiThread {
+                    if (urls.isNotEmpty() && isAdded) showCardImageUrls(urls)
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
+    private fun showCardImageUrls(urls: List<String>) {
+        imageUrls = urls
+        val size = resources.displayMetrics.widthPixels - (32 * resources.displayMetrics.density).toInt()
+        cardImageContainer.layoutParams = cardImageContainer.layoutParams.apply { height = size }
+        cardImageContainer.visibility = View.VISIBLE
+        loadCardImageAtIndex(0)
+    }
+
+    private fun loadCardImageAtIndex(index: Int) {
+        if (!isAdded || imageUrls.isEmpty() || index >= imageUrls.size) {
+            cardImageProgress.visibility = View.GONE
+            return
+        }
+        currentImageIndex = index
+        cardImageProgress.visibility = View.VISIBLE
+        Glide.with(this)
+            .load(imageUrls[index])
+            .listener(object : RequestListener<Drawable> {
+                override fun onLoadFailed(e: GlideException?, model: Any?, target: Target<Drawable>, isFirstResource: Boolean): Boolean {
+                    cardImageView.post { loadCardImageAtIndex(index + 1) }
+                    return true
+                }
+                override fun onResourceReady(resource: Drawable, model: Any, target: Target<Drawable>, dataSource: DataSource, isFirstResource: Boolean): Boolean {
+                    cardImageProgress.visibility = View.GONE
+                    return false
+                }
+            })
+            .into(cardImageView)
+    }
+
+    // ────────────────────────────────────────────────────────────────
+    // Існуючий функціонал (список)
+    // ────────────────────────────────────────────────────────────────
 
     private fun updateCellsFromFirebase() {
         FirebaseManager.cellsRef.get().addOnSuccessListener { snapshot ->
             val articleToCells = mutableMapOf<String, String>()
-
             snapshot.children.forEach { cellSnapshot ->
                 val cellId = cellSnapshot.key ?: return@forEach
                 cellSnapshot.child("articles").children.forEach { articleSnapshot ->
@@ -104,62 +402,39 @@ class SalesFragment : Fragment() {
                     articleToCells[article] = cellId
                 }
             }
-
             var hasChanges = false
-            val updatedResults = salesResults.mapIndexed { index, result ->
+            val updatedResults = salesResults.mapIndexed { _, result ->
                 var newCell = articleToCells[result.article]
-
                 if (newCell == null) {
-                    val baseArticle = normalizeArticleForSearch(result.article)
-                    for ((storedArticle, cellId) in articleToCells) {
-                        if (storedArticle.contains(baseArticle, ignoreCase = true) ||
-                            normalizeArticleForSearch(storedArticle).contains(baseArticle, ignoreCase = true)) {
-                            newCell = cellId
-                            break
+                    val base = normalizeArticleForSearch(result.article)
+                    for ((stored, cellId) in articleToCells) {
+                        if (stored.contains(base, ignoreCase = true) ||
+                            normalizeArticleForSearch(stored).contains(base, ignoreCase = true)) {
+                            newCell = cellId; break
                         }
                     }
                 }
-
-                val updatedCell = newCell ?: ""
-                if (updatedCell != result.cellId) {
-                    hasChanges = true
-                    SaleResult(result.article, result.size, updatedCell)
-                } else {
-                    result
-                }
+                val updated = newCell ?: ""
+                if (updated != result.cellId) { hasChanges = true; SaleResult(result.article, result.size, updated) }
+                else result
             }
-
             if (hasChanges) {
                 salesResults.clear()
                 salesResults.addAll(updatedResults)
-
-                salesResults.sortWith(compareBy(
-                    { extractLetters(it.cellId) },
-                    { extractNumbers(it.cellId) }
-                ))
-
-                activity?.runOnUiThread {
-                    salesAdapter.notifyDataSetChanged()
-                }
+                salesResults.sortWith(compareBy({ extractLetters(it.cellId) }, { extractNumbers(it.cellId) }))
+                activity?.runOnUiThread { salesAdapter.notifyDataSetChanged() }
             }
         }
     }
+
     private fun showEditDialog(position: Int) {
         val result = salesResults[position]
-
-        val options = arrayOf("✏️ Редагувати", "🗑️ Видалити зі списку")
-
         AlertDialog.Builder(requireContext())
             .setTitle(result.article)
-            .setItems(options) { _, which ->
+            .setItems(arrayOf("✏️ Редагувати", "🗑️ Видалити зі списку")) { _, which ->
                 when (which) {
-                    0 -> {
-                        if (result.cellId.isNotEmpty()) {
-                            openCell(result.cellId, result.article)
-                        } else {
-                            Toast.makeText(requireContext(), "Комірку не знайдено", Toast.LENGTH_SHORT).show()
-                        }
-                    }
+                    0 -> if (result.cellId.isNotEmpty()) openCell(result.cellId, result.article)
+                         else Toast.makeText(requireContext(), "Комірку не знайдено", Toast.LENGTH_SHORT).show()
                     1 -> {
                         salesResults.removeAt(position)
                         checkedItems.remove(position)
@@ -168,54 +443,43 @@ class SalesFragment : Fragment() {
                         Toast.makeText(requireContext(), "✓ Видалено", Toast.LENGTH_SHORT).show()
                     }
                 }
-            }
-            .show()
+            }.show()
     }
 
     private fun showItemOptionsDialog(position: Int) {
         val result = salesResults[position]
-
-        val options = arrayOf(
-            "📋 Скопіювати артикул",
-            "📦 Знайти комірку",
-            "📐 Розмірна сітка",
-            "🌐 Знайти в інтернеті"
-        )
-
         AlertDialog.Builder(requireContext())
             .setTitle(result.article)
-            .setItems(options) { _, which ->
+            .setItems(arrayOf("📋 Скопіювати артикул", "📦 Знайти комірку", "📐 Розмірна сітка", "🌐 Знайти в інтернеті")) { _, which ->
                 when (which) {
                     0 -> copyToClipboard(result.article)
-                    1 -> {
-                        if (result.cellId.isNotEmpty()) {
-                            openCell(result.cellId, result.article)
-                        } else {
-                            findCell(result.article)
-                        }
-                    }
+                    1 -> if (result.cellId.isNotEmpty()) openCell(result.cellId, result.article) else findCell(result.article)
                     2 -> openSizeGrid(result.article)
                     3 -> searchInInternet(result.article)
                 }
-            }
-            .show()
+            }.show()
+    }
+
+    private fun updateStatus() {
+        val checked = checkedItems.size
+        val total = salesResults.size
+        statusTextView.text = if (checked > 0) "Відмічено: $checked з $total" else "Всього: $total"
+        if (isCardMode) {
+            cardCounterTextView.text = "${cardCurrentIndex + 1} / ${cardArticles.size}"
+        }
     }
 
     private fun copyToClipboard(text: String) {
         val clipboard = requireContext().getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val clip = ClipData.newPlainText("article", text)
-        clipboard.setPrimaryClip(clip)
+        clipboard.setPrimaryClip(ClipData.newPlainText("article", text))
         Toast.makeText(requireContext(), "✓ Скопійовано: $text", Toast.LENGTH_SHORT).show()
     }
 
     private fun findCell(article: String) {
         FirebaseManager.findCellsWithArticle(article) { cells ->
             activity?.runOnUiThread {
-                if (cells.isEmpty()) {
-                    Toast.makeText(requireContext(), "Комірку не знайдено", Toast.LENGTH_SHORT).show()
-                } else {
-                    openCell(cells.keys.first(), article)
-                }
+                if (cells.isEmpty()) Toast.makeText(requireContext(), "Комірку не знайдено", Toast.LENGTH_SHORT).show()
+                else openCell(cells.keys.first(), article)
             }
         }
     }
@@ -228,10 +492,7 @@ class SalesFragment : Fragment() {
     }
 
     private fun searchInInternet(article: String) {
-        val normalizedArticle = normalizeArticleForSearch(article)
-        val url = "https://www.google.com/search?q=$normalizedArticle"
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-        startActivity(intent)
+        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=${normalizeArticleForSearch(article)}")))
     }
 
     private fun openFilePicker() {
@@ -253,49 +514,34 @@ class SalesFragment : Fragment() {
         showLoading("Завантаження файлу...")
         checkedItems.clear()
         selectAllCheckBox.isChecked = false
+        if (isCardMode) switchToListMode()
 
         Thread {
             try {
                 val inputStream: InputStream? = requireContext().contentResolver.openInputStream(uri)
                 val workbook = WorkbookFactory.create(inputStream)
                 val sheet = workbook.getSheetAt(0)
-
                 val articlesToFind = mutableListOf<Pair<String, String>>()
 
                 for (i in 1 until sheet.physicalNumberOfRows) {
                     val row = sheet.getRow(i) ?: continue
-
                     val article = row.getCell(0)?.toString()?.trim() ?: continue
                     val size = row.getCell(1)?.toString()?.trim() ?: ""
-
-                    if (article.isNotEmpty()) {
-                        articlesToFind.add(Pair(article, size))
-                    }
-
+                    if (article.isNotEmpty()) articlesToFind.add(Pair(article, size))
                     if (i % 50 == 0) {
                         val progress = (i * 100) / sheet.physicalNumberOfRows
-                        activity?.runOnUiThread {
-                            loadingTextView.text = "Читання файлу... $progress%"
-                        }
+                        activity?.runOnUiThread { loadingTextView.text = "Читання файлу... $progress%" }
                     }
                 }
-
-                workbook.close()
-                inputStream?.close()
-
-                activity?.runOnUiThread {
-                    loadingTextView.text = "Пошук артикулів у комірках..."
-                }
-
+                workbook.close(); inputStream?.close()
+                activity?.runOnUiThread { loadingTextView.text = "Пошук артикулів у комірках..." }
                 searchArticlesInCells(articlesToFind)
-
             } catch (e: Exception) {
                 activity?.runOnUiThread {
                     hideLoading()
                     statusTextView.text = "Помилка завантаження файлу"
                     Toast.makeText(requireContext(), "Помилка: ${e.message}", Toast.LENGTH_LONG).show()
                 }
-                e.printStackTrace()
             }
         }.start()
     }
@@ -303,9 +549,7 @@ class SalesFragment : Fragment() {
     private fun searchArticlesInCells(articlesToFind: List<Pair<String, String>>) {
         FirebaseManager.cellsRef.get().addOnSuccessListener { snapshot ->
             salesResults.clear()
-
             val articleToCells = mutableMapOf<String, MutableList<String>>()
-
             snapshot.children.forEach { cellSnapshot ->
                 val cellId = cellSnapshot.key ?: return@forEach
                 cellSnapshot.child("articles").children.forEach { articleSnapshot ->
@@ -313,53 +557,34 @@ class SalesFragment : Fragment() {
                     articleToCells.getOrPut(article) { mutableListOf() }.add(cellId)
                 }
             }
-
             for ((article, size) in articlesToFind) {
-                val baseArticle = normalizeArticleForSearch(article)
-
-                var foundCellId: String? = null
-
-                if (articleToCells.containsKey(article)) {
-                    foundCellId = articleToCells[article]?.firstOrNull()
-                }
-
+                val base = normalizeArticleForSearch(article)
+                var foundCellId: String? = articleToCells[article]?.firstOrNull()
                 if (foundCellId == null) {
-                    for ((storedArticle, cells) in articleToCells) {
-                        if (storedArticle.contains(baseArticle, ignoreCase = true) ||
-                            normalizeArticleForSearch(storedArticle).contains(baseArticle, ignoreCase = true)) {
-                            foundCellId = cells.firstOrNull()
-                            break
+                    for ((stored, cells) in articleToCells) {
+                        if (stored.contains(base, ignoreCase = true) ||
+                            normalizeArticleForSearch(stored).contains(base, ignoreCase = true)) {
+                            foundCellId = cells.firstOrNull(); break
                         }
                     }
                 }
-
-                if (foundCellId == null && baseArticle.length >= 10) {
-                    val searchPrefix = baseArticle.take(10)
-                    for ((storedArticle, cells) in articleToCells) {
-                        if (storedArticle.startsWith(searchPrefix, ignoreCase = true) ||
-                            normalizeArticleForSearch(storedArticle).startsWith(searchPrefix, ignoreCase = true)) {
-                            foundCellId = cells.firstOrNull()
-                            break
+                if (foundCellId == null && base.length >= 10) {
+                    val prefix = base.take(10)
+                    for ((stored, cells) in articleToCells) {
+                        if (stored.startsWith(prefix, ignoreCase = true) ||
+                            normalizeArticleForSearch(stored).startsWith(prefix, ignoreCase = true)) {
+                            foundCellId = cells.firstOrNull(); break
                         }
                     }
                 }
-
-                if (foundCellId != null) {
-                    salesResults.add(SaleResult(article, size, foundCellId))
-                }
+                if (foundCellId != null) salesResults.add(SaleResult(article, size, foundCellId))
             }
-
-            salesResults.sortWith(compareBy(
-                { extractLetters(it.cellId) },
-                { extractNumbers(it.cellId) }
-            ))
-
+            salesResults.sortWith(compareBy({ extractLetters(it.cellId) }, { extractNumbers(it.cellId) }))
             activity?.runOnUiThread {
                 hideLoading()
                 updateStatus()
                 salesAdapter.notifyDataSetChanged()
             }
-
         }.addOnFailureListener { e ->
             activity?.runOnUiThread {
                 hideLoading()
@@ -369,32 +594,13 @@ class SalesFragment : Fragment() {
         }
     }
 
-    private fun updateStatus() {
-        val checked = checkedItems.size
-        val total = salesResults.size
-        statusTextView.text = if (checked > 0) {
-            "Відмічено: $checked з $total"
-        } else {
-            "Знайдено: $total"
-        }
-    }
-
-    private fun extractLetters(cellId: String): String {
-        return cellId.filter { it.isLetter() }.uppercase()
-    }
-
-    private fun extractNumbers(cellId: String): Int {
-        return cellId.filter { it.isDigit() }.toIntOrNull() ?: 0
-    }
-
     private fun normalizeArticleForSearch(article: String): String {
         val parts = article.split(".")
-        return if (parts.size > 3 && parts.last().matches(Regex("^[A-Z]{1,3}$"))) {
-            parts.dropLast(1).joinToString(".")
-        } else {
-            article
-        }
+        return if (parts.size > 3 && parts.last().matches(Regex("^[A-Z]{1,3}$"))) parts.dropLast(1).joinToString(".") else article
     }
+
+    private fun extractLetters(cellId: String) = cellId.filter { it.isLetter() }.uppercase()
+    private fun extractNumbers(cellId: String) = cellId.filter { it.isDigit() }.toIntOrNull() ?: 0
 
     private fun openCell(cellId: String, highlightArticle: String) {
         val intent = Intent(requireContext(), CellActivity::class.java)
@@ -403,14 +609,12 @@ class SalesFragment : Fragment() {
         startActivity(intent)
     }
 
-    private fun showLoading(message: String) {
-        loadingTextView.text = message
-        loadingOverlay.visibility = View.VISIBLE
-    }
+    private fun showLoading(message: String) { loadingTextView.text = message; loadingOverlay.visibility = View.VISIBLE }
+    private fun hideLoading() { loadingOverlay.visibility = View.GONE }
 
-    private fun hideLoading() {
-        loadingOverlay.visibility = View.GONE
-    }
+    // ────────────────────────────────────────────────────────────────
+    // Адаптер списку
+    // ────────────────────────────────────────────────────────────────
 
     inner class SalesAdapter(
         private val context: Context,
@@ -420,52 +624,33 @@ class SalesFragment : Fragment() {
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
             val view = convertView ?: LayoutInflater.from(context).inflate(R.layout.item_sale, parent, false)
-
             val result = results[position]
 
             val checkBox: CheckBox? = view.findViewById(R.id.saleCheckBox)
-            val articleTextView: TextView? = view.findViewById(R.id.articleTextView)
-            val sizeTextView: TextView? = view.findViewById(R.id.sizeTextView)
-            val cellTextView: TextView? = view.findViewById(R.id.cellTextView)
-
-            articleTextView?.text = result.article
-            sizeTextView?.text = result.size
-            cellTextView?.text = result.cellId
+            view.findViewById<TextView>(R.id.articleTextView)?.text = result.article
+            view.findViewById<TextView>(R.id.sizeTextView)?.text = result.size
+            view.findViewById<TextView>(R.id.cellTextView)?.apply {
+                text = result.cellId
+                setTextColor(Color.parseColor("#388E3C"))
+            }
 
             checkBox?.setOnCheckedChangeListener(null)
             checkBox?.isChecked = checkedItems.contains(position)
-
             checkBox?.setOnCheckedChangeListener { _, isChecked ->
-                if (isChecked) {
-                    checkedItems.add(position)
-                } else {
-                    checkedItems.remove(position)
-                }
+                if (isChecked) checkedItems.add(position) else checkedItems.remove(position)
                 updateStatus()
-
                 selectAllCheckBox.setOnCheckedChangeListener(null)
                 selectAllCheckBox.isChecked = checkedItems.size == results.size
                 selectAllCheckBox.setOnCheckedChangeListener { _, checked ->
-                    if (checked) {
-                        for (i in results.indices) {
-                            checkedItems.add(i)
-                        }
-                    } else {
-                        checkedItems.clear()
-                    }
-                    updateStatus()
-                    notifyDataSetChanged()
+                    if (checked) results.indices.forEach { checkedItems.add(it) } else checkedItems.clear()
+                    updateStatus(); notifyDataSetChanged()
                 }
             }
 
-            if (checkedItems.contains(position)) {
-                view.setBackgroundColor(Color.parseColor("#C8E6C9"))
-            } else {
-                view.setBackgroundColor(Color.parseColor("#E8F5E9"))
-            }
-
-            cellTextView?.setTextColor(Color.parseColor("#388E3C"))
-
+            view.setBackgroundColor(
+                if (checkedItems.contains(position)) Color.parseColor("#C8E6C9")
+                else Color.parseColor("#E8F5E9")
+            )
             return view
         }
     }

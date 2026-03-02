@@ -14,7 +14,6 @@ class LoginActivity : AppCompatActivity() {
     private lateinit var warehouseCodeEditText: EditText
     private lateinit var loginButton: Button
     private lateinit var errorTextView: TextView
-
     companion object {
         const val PREFS_NAME = "WarehousePrefs"
         const val WAREHOUSE_CODE = "warehouse_code"

@@ -16,10 +16,19 @@ import android.widget.*
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
+import android.graphics.drawable.Drawable
+import android.widget.FrameLayout
+import com.bumptech.glide.Glide
+import com.bumptech.glide.load.DataSource
+import com.bumptech.glide.load.engine.GlideException
+import com.bumptech.glide.request.RequestListener
+import com.bumptech.glide.request.target.Target
 import org.apache.poi.ss.usermodel.WorkbookFactory
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.InputStream
+import java.net.URL
+import kotlin.concurrent.thread
 
 class SizeGridFragment : Fragment() {
 
@@ -32,6 +41,12 @@ class SizeGridFragment : Fragment() {
     private lateinit var sizesLayout: LinearLayout
     private lateinit var statusTextView: TextView
     private lateinit var subsortButton: Button
+    private lateinit var articleImageContainer: FrameLayout
+    private lateinit var articleImageView: ImageView
+    private lateinit var articleImageProgress: ProgressBar
+
+    private var imageUrls: List<String> = emptyList()
+    private var currentImageIndex: Int = 0
 
     companion object {
         const val PREFS_NAME = "SizeGridPrefs"
@@ -54,6 +69,10 @@ class SizeGridFragment : Fragment() {
     private var currentArticle: String = ""
     private var currentCell: String = ""
 
+    private val imageUrlCache = object : LinkedHashMap<String, List<String>>(20, 0.75f, true) {
+        override fun removeEldestEntry(eldest: Map.Entry<String, List<String>>) = size > 20
+    }
+
     private val PICK_EXCEL_FILE = 2
 
     data class SizeItem(val size: String, val quantity: Int)
@@ -74,6 +93,15 @@ class SizeGridFragment : Fragment() {
         sizesLayout = view.findViewById(R.id.sizesLayout)
         statusTextView = view.findViewById(R.id.statusTextView)
         subsortButton = view.findViewById(R.id.subsortButton)
+        articleImageContainer = view.findViewById(R.id.articleImageContainer)
+        articleImageView = view.findViewById(R.id.articleImageView)
+        articleImageProgress = view.findViewById(R.id.articleImageProgress)
+
+        articleImageView.setOnClickListener {
+            if (imageUrls.isNotEmpty()) {
+                loadImageAtIndex((currentImageIndex + 1) % imageUrls.size)
+            }
+        }
 
         loadSavedDatabase()
 
@@ -128,12 +156,30 @@ class SizeGridFragment : Fragment() {
 
         searchEditText.showSoftInputOnFocus = false
         searchEditText.requestFocus()
+
+        GoogleSheetsSync.addListener(sheetsUpdateListener)
+    }
+
+    private val sheetsUpdateListener = {
+        // Оновлюємо ячейку якщо зараз показано артикул
+        if (currentArticle.isNotEmpty()) {
+            val freshCell = GoogleSheetsSync.getCellForArticle(currentArticle)
+            if (freshCell != null && freshCell != currentCell) {
+                currentCell = freshCell
+                cellValueTextView.text = freshCell
+            }
+        }
     }
 
     override fun onResume() {
         super.onResume()
         searchEditText.requestFocus()
         hideKeyboard()
+    }
+
+    override fun onDestroyView() {
+        super.onDestroyView()
+        GoogleSheetsSync.removeListener(sheetsUpdateListener)
     }
 
     private fun showArticleOptionsDialog(article: String) {
@@ -314,6 +360,7 @@ class SizeGridFragment : Fragment() {
         }
 
         if (article != null) {
+            loadArticleImage(article)
             findCellForArticle(article) { cell ->
                 currentCell = cell
                 showArticleInfo(article)
@@ -322,17 +369,23 @@ class SizeGridFragment : Fragment() {
             articleValueTextView.text = "Не знайдено ($input)"
             cellValueTextView.text = "—"
             sizesLayout.removeAllViews()
+            articleImageContainer.visibility = View.GONE
             currentArticle = ""
             currentCell = ""
         }
     }
 
     private fun findCellForArticle(article: String, callback: (String) -> Unit) {
+        // Спочатку шукаємо в Google Sheets (швидко, вже в пам'яті)
+        val sheetsCell = GoogleSheetsSync.getCellForArticle(article)
+        if (sheetsCell != null) {
+            callback(sheetsCell)
+            return
+        }
+        // Якщо в Sheets немає — запитуємо Firebase
         FirebaseManager.findCellsWithArticle(article) { cells ->
             val cell = cells.keys.firstOrNull() ?: ""
-            activity?.runOnUiThread {
-                callback(cell)
-            }
+            activity?.runOnUiThread { callback(cell) }
         }
     }
 
@@ -499,6 +552,93 @@ class SizeGridFragment : Fragment() {
             Toast.makeText(requireContext(), "Помилка: ${e.message}", Toast.LENGTH_LONG).show()
             e.printStackTrace()
         }
+    }
+
+    private fun loadArticleImage(article: String) {
+        articleImageContainer.visibility = View.GONE
+        imageUrls = emptyList()
+        currentImageIndex = 0
+
+        // Якщо є в кеші — показуємо одразу без запиту
+        imageUrlCache[article]?.let { cached ->
+            showImageUrls(cached)
+            return
+        }
+
+        thread {
+            try {
+                val query = Uri.encode(article)
+                // async-ендпоінт повертає лише картки (~174KB), murl з'являється на 26KB
+                val connection = URL("https://www.bing.com/images/async?q=$query&first=1&count=10").openConnection()
+                connection.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+                connection.connectTimeout = 4000
+                connection.readTimeout = 4000
+
+                // Читаємо рівно 50KB — одиночний read() не гарантує заповнення буфера
+                val inputStream = connection.getInputStream()
+                val buffer = ByteArray(150_000)
+                var totalRead = 0
+                while (totalRead < buffer.size) {
+                    val n = inputStream.read(buffer, totalRead, buffer.size - totalRead)
+                    if (n == -1) break
+                    totalRead += n
+                }
+                inputStream.close()
+                val html = String(buffer, 0, totalRead)
+
+                val regex = Regex("""&quot;murl&quot;:&quot;(https://[^&]+)""")
+                val urls = regex.findAll(html).map { it.groupValues[1] }.toList()
+
+                if (urls.isNotEmpty()) imageUrlCache[article] = urls
+
+                activity?.runOnUiThread {
+                    if (urls.isNotEmpty() && isAdded) showImageUrls(urls)
+                }
+            } catch (_: Exception) {
+                // Нема мережі або помилка парсингу — просто не показуємо картинку
+            }
+        }
+    }
+
+    private fun showImageUrls(urls: List<String>) {
+        imageUrls = urls
+        val size = resources.displayMetrics.widthPixels -
+                (32 * resources.displayMetrics.density).toInt()
+        articleImageContainer.layoutParams = articleImageContainer.layoutParams.apply {
+            height = size
+        }
+        articleImageContainer.visibility = View.VISIBLE
+        loadImageAtIndex(0)
+    }
+
+    private fun loadImageAtIndex(index: Int) {
+        if (!isAdded || imageUrls.isEmpty() || index >= imageUrls.size) {
+            articleImageProgress.visibility = View.GONE
+            return
+        }
+
+        currentImageIndex = index
+        articleImageProgress.visibility = View.VISIBLE
+
+        Glide.with(this)
+            .load(imageUrls[index])
+            .listener(object : RequestListener<Drawable> {
+                override fun onLoadFailed(
+                    e: GlideException?, model: Any?, target: Target<Drawable>, isFirstResource: Boolean
+                ): Boolean {
+                    articleImageView.post { loadImageAtIndex(index + 1) }
+                    return true
+                }
+
+                override fun onResourceReady(
+                    resource: Drawable, model: Any, target: Target<Drawable>,
+                    dataSource: DataSource, isFirstResource: Boolean
+                ): Boolean {
+                    articleImageProgress.visibility = View.GONE
+                    return false
+                }
+            })
+            .into(articleImageView)
     }
 
     private fun saveDatabase() {
