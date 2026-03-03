@@ -176,13 +176,30 @@
                     android:orientation="vertical"
                     android:padding="16dp">
 
-                    <!-- Комірка, Артикул, Розмір, Кількість -->
+                    <!-- Навігація + Комірка, Артикул, Розмір, Кількість -->
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:orientation="vertical"
-                        android:padding="16dp"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
                         android:layout_marginBottom="16dp">
+
+                        <Button
+                            android:id="@+id/prevArticleButton"
+                            android:layout_width="40dp"
+                            android:layout_height="wrap_content"
+                            android:text="←"
+                            android:textSize="22sp"
+                            android:padding="0dp"
+                            android:backgroundTint="#E0E0E0"
+                            android:textColor="#333333" />
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical"
+                        android:padding="16dp">
 
                         <LinearLayout
                             android:layout_width="match_parent"
@@ -282,6 +299,18 @@
                                 android:textColor="#000000" />
 
                         </LinearLayout>
+
+                    </LinearLayout>
+
+                        <Button
+                            android:id="@+id/nextArticleButton"
+                            android:layout_width="40dp"
+                            android:layout_height="wrap_content"
+                            android:text="→"
+                            android:textSize="22sp"
+                            android:padding="0dp"
+                            android:backgroundTint="#E0E0E0"
+                            android:textColor="#333333" />
 
                     </LinearLayout>
 

@@ -53,6 +53,8 @@ class SalesFragment : Fragment() {
     private lateinit var cardImageProgress: ProgressBar
     private lateinit var cardSizesLayout: LinearLayout
     private lateinit var doneButton: Button
+    private lateinit var prevArticleButton: Button
+    private lateinit var nextArticleButton: Button
 
     // ── Дані ────────────────────────────────────────────────────────
     private val salesResults = mutableListOf<SaleResult>()
@@ -76,10 +78,18 @@ class SalesFragment : Fragment() {
         override fun removeEldestEntry(eldest: Map.Entry<String, List<String>>) = size > 20
     }
 
+    private val sheetsUpdateListener = {
+        if (salesResults.isNotEmpty()) {
+            updateCellsFromSheets()
+            if (isCardMode) showCardAt(cardCurrentIndex)
+        }
+    }
+
     data class SaleResult(
         val article: String,
         val size: String,
-        val cellId: String
+        val cellId: String,
+        val count: Int = 1
     )
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View? {
@@ -110,6 +120,8 @@ class SalesFragment : Fragment() {
         cardImageProgress = view.findViewById(R.id.cardImageProgress)
         cardSizesLayout = view.findViewById(R.id.cardSizesLayout)
         doneButton = view.findViewById(R.id.doneButton)
+        prevArticleButton = view.findViewById(R.id.prevArticleButton)
+        nextArticleButton = view.findViewById(R.id.nextArticleButton)
 
         salesAdapter = SalesAdapter(requireContext(), salesResults, checkedItems)
         resultsListView.adapter = salesAdapter
@@ -141,6 +153,20 @@ class SalesFragment : Fragment() {
             if (imageUrls.isNotEmpty()) loadCardImageAtIndex((currentImageIndex + 1) % imageUrls.size)
         }
 
+        prevArticleButton.setOnClickListener {
+            if (cardCurrentIndex > 0) {
+                cardCurrentIndex--
+                showCardAt(cardCurrentIndex)
+            }
+        }
+
+        nextArticleButton.setOnClickListener {
+            if (cardCurrentIndex < cardArticles.size - 1) {
+                cardCurrentIndex++
+                showCardAt(cardCurrentIndex)
+            }
+        }
+
         doneButton.setOnClickListener {
             val article = cardArticles.getOrNull(cardCurrentIndex) ?: return@setOnClickListener
             // Позначаємо всі позиції цього артикулу як знайдені
@@ -159,11 +185,18 @@ class SalesFragment : Fragment() {
             }
             updateStatus()
         }
+
+        GoogleSheetsSync.addListener(sheetsUpdateListener)
     }
 
     override fun onResume() {
         super.onResume()
-        if (salesResults.isNotEmpty()) updateCellsFromFirebase()
+        if (salesResults.isNotEmpty()) updateCellsFromSheets()
+    }
+
+    override fun onDestroyView() {
+        super.onDestroyView()
+        GoogleSheetsSync.removeListener(sheetsUpdateListener)
     }
 
     // ────────────────────────────────────────────────────────────────
@@ -213,9 +246,12 @@ class SalesFragment : Fragment() {
 
         // Розмір і кількість з файлу продажів
         val salesForArticle = salesResults.filter { it.article == article }
-        val salesSizes = salesForArticle.map { it.size }.filter { it.isNotEmpty() }.distinct()
-        cardSalesSizeTextView.text = salesSizes.joinToString(", ").ifEmpty { "—" }
-        val qty = salesForArticle.size
+        val salesSizes = salesForArticle
+            .filter { it.size.isNotEmpty() }
+            .sortedWith(compareBy { getSizeOrder(it.size) })
+            .joinToString(", ") { it.size }
+        cardSalesSizeTextView.text = salesSizes.ifEmpty { "—" }
+        val qty = salesForArticle.sumOf { it.count }
         cardSalesQtyTextView.text = "$qty шт"
         cardSalesQtyTextView.setTextColor(
             if (qty >= 2) Color.RED else Color.BLACK
@@ -238,11 +274,20 @@ class SalesFragment : Fragment() {
     // ────────────────────────────────────────────────────────────────
 
     private fun getSizesForArticle(article: String): List<SizeItem> {
-        // Спочатку з розмірної сітки (якщо завантажена)
-        val gridSizes = articleToSizes[article]
-        if (!gridSizes.isNullOrEmpty()) return gridSizes
+        // Точний збіг
+        articleToSizes[article]?.let { if (it.isNotEmpty()) return it }
 
-        // Інакше — агрегуємо з файлу продажів
+        // Нормалізований збіг (відкидаємо суфікс кольору)
+        val normalized = normalizeArticleForSearch(article)
+        articleToSizes[normalized]?.let { if (it.isNotEmpty()) return it }
+
+        // Частковий збіг
+        articleToSizes.entries.firstOrNull { (key, _) ->
+            normalizeArticleForSearch(key).contains(normalized, ignoreCase = true) ||
+            normalized.contains(normalizeArticleForSearch(key), ignoreCase = true)
+        }?.value?.let { if (it.isNotEmpty()) return it }
+
+        // Фолбек — агрегуємо розміри з файлу продажів
         return salesResults
             .filter { it.article == article && it.size.isNotEmpty() }
             .groupBy { it.size }
@@ -392,38 +437,31 @@ class SalesFragment : Fragment() {
     // Існуючий функціонал (список)
     // ────────────────────────────────────────────────────────────────
 
-    private fun updateCellsFromFirebase() {
-        FirebaseManager.cellsRef.get().addOnSuccessListener { snapshot ->
-            val articleToCells = mutableMapOf<String, String>()
-            snapshot.children.forEach { cellSnapshot ->
-                val cellId = cellSnapshot.key ?: return@forEach
-                cellSnapshot.child("articles").children.forEach { articleSnapshot ->
-                    val article = articleSnapshot.getValue(String::class.java) ?: return@forEach
-                    articleToCells[article] = cellId
-                }
-            }
-            var hasChanges = false
-            val updatedResults = salesResults.mapIndexed { _, result ->
-                var newCell = articleToCells[result.article]
-                if (newCell == null) {
-                    val base = normalizeArticleForSearch(result.article)
-                    for ((stored, cellId) in articleToCells) {
-                        if (stored.contains(base, ignoreCase = true) ||
-                            normalizeArticleForSearch(stored).contains(base, ignoreCase = true)) {
-                            newCell = cellId; break
-                        }
+    private fun updateCellsFromSheets() {
+        val sheetsMap = GoogleSheetsSync.articleToCell
+        if (sheetsMap.isEmpty()) return
+
+        var hasChanges = false
+        val updatedResults = salesResults.map { result ->
+            val base = normalizeArticleForSearch(result.article)
+            var newCell = sheetsMap[result.article] ?: sheetsMap[base]
+            if (newCell == null) {
+                for ((stored, cellId) in sheetsMap) {
+                    if (stored.contains(base, ignoreCase = true) ||
+                        normalizeArticleForSearch(stored).contains(base, ignoreCase = true)) {
+                        newCell = cellId; break
                     }
                 }
-                val updated = newCell ?: ""
-                if (updated != result.cellId) { hasChanges = true; SaleResult(result.article, result.size, updated) }
-                else result
             }
-            if (hasChanges) {
-                salesResults.clear()
-                salesResults.addAll(updatedResults)
-                salesResults.sortWith(compareBy({ extractLetters(it.cellId) }, { extractNumbers(it.cellId) }))
-                activity?.runOnUiThread { salesAdapter.notifyDataSetChanged() }
-            }
+            val updated = newCell ?: ""
+            if (updated != result.cellId) { hasChanges = true; SaleResult(result.article, result.size, updated, result.count) }
+            else result
+        }
+        if (hasChanges) {
+            salesResults.clear()
+            salesResults.addAll(updatedResults)
+            salesResults.sortWith(compareBy({ extractLetters(it.cellId) }, { extractNumbers(it.cellId) }))
+            activity?.runOnUiThread { salesAdapter.notifyDataSetChanged() }
         }
     }
 
@@ -547,50 +585,39 @@ class SalesFragment : Fragment() {
     }
 
     private fun searchArticlesInCells(articlesToFind: List<Pair<String, String>>) {
-        FirebaseManager.cellsRef.get().addOnSuccessListener { snapshot ->
-            salesResults.clear()
-            val articleToCells = mutableMapOf<String, MutableList<String>>()
-            snapshot.children.forEach { cellSnapshot ->
-                val cellId = cellSnapshot.key ?: return@forEach
-                cellSnapshot.child("articles").children.forEach { articleSnapshot ->
-                    val article = articleSnapshot.getValue(String::class.java) ?: return@forEach
-                    articleToCells.getOrPut(article) { mutableListOf() }.add(cellId)
-                }
-            }
-            for ((article, size) in articlesToFind) {
-                val base = normalizeArticleForSearch(article)
-                var foundCellId: String? = articleToCells[article]?.firstOrNull()
-                if (foundCellId == null) {
-                    for ((stored, cells) in articleToCells) {
-                        if (stored.contains(base, ignoreCase = true) ||
-                            normalizeArticleForSearch(stored).contains(base, ignoreCase = true)) {
-                            foundCellId = cells.firstOrNull(); break
-                        }
+        salesResults.clear()
+        val sheetsMap = GoogleSheetsSync.articleToCell
+
+        // Групуємо за (артикул, розмір) і рахуємо кількість
+        val grouped = mutableMapOf<Pair<String, String>, Int>()
+        for ((article, size) in articlesToFind) {
+            val key = Pair(article, size)
+            grouped[key] = (grouped[key] ?: 0) + 1
+        }
+
+        for ((key, count) in grouped) {
+            val (article, size) = key
+            val base = normalizeArticleForSearch(article)
+            var foundCellId: String? = sheetsMap[article] ?: sheetsMap[base]
+            if (foundCellId == null) {
+                for ((stored, cellId) in sheetsMap) {
+                    if (stored.contains(base, ignoreCase = true) ||
+                        normalizeArticleForSearch(stored).contains(base, ignoreCase = true)) {
+                        foundCellId = cellId; break
                     }
                 }
-                if (foundCellId == null && base.length >= 10) {
-                    val prefix = base.take(10)
-                    for ((stored, cells) in articleToCells) {
-                        if (stored.startsWith(prefix, ignoreCase = true) ||
-                            normalizeArticleForSearch(stored).startsWith(prefix, ignoreCase = true)) {
-                            foundCellId = cells.firstOrNull(); break
-                        }
-                    }
-                }
-                if (foundCellId != null) salesResults.add(SaleResult(article, size, foundCellId))
             }
-            salesResults.sortWith(compareBy({ extractLetters(it.cellId) }, { extractNumbers(it.cellId) }))
-            activity?.runOnUiThread {
-                hideLoading()
-                updateStatus()
-                salesAdapter.notifyDataSetChanged()
+            // Пропускаємо артикули без ячейки
+            if (!foundCellId.isNullOrEmpty()) {
+                salesResults.add(SaleResult(article, size, foundCellId, count))
             }
-        }.addOnFailureListener { e ->
-            activity?.runOnUiThread {
-                hideLoading()
-                statusTextView.text = "Помилка пошуку"
-                Toast.makeText(requireContext(), "Помилка: ${e.message}", Toast.LENGTH_LONG).show()
-            }
+        }
+
+        salesResults.sortWith(compareBy({ extractLetters(it.cellId) }, { extractNumbers(it.cellId) }))
+        activity?.runOnUiThread {
+            hideLoading()
+            updateStatus()
+            salesAdapter.notifyDataSetChanged()
         }
     }
 
@@ -629,6 +656,7 @@ class SalesFragment : Fragment() {
             val checkBox: CheckBox? = view.findViewById(R.id.saleCheckBox)
             view.findViewById<TextView>(R.id.articleTextView)?.text = result.article
             view.findViewById<TextView>(R.id.sizeTextView)?.text = result.size
+            view.findViewById<TextView>(R.id.quantityTextView)?.text = "${result.count} шт"
             view.findViewById<TextView>(R.id.cellTextView)?.apply {
                 text = result.cellId
                 setTextColor(Color.parseColor("#388E3C"))
