@@ -19,7 +19,6 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        // Инициализируем FirebaseManager с кодом склада
         FirebaseManager.init(this)
         GoogleSheetsSync.startPolling()
 
@@ -29,22 +28,11 @@ class MainActivity : AppCompatActivity() {
 
         navigationView.setNavigationItemSelectedListener { menuItem ->
             when (menuItem.itemId) {
-                R.id.nav_cells -> {
-                    loadFragment(CellsFragment())
-                    menuItem.isChecked = true
-                }
-                R.id.nav_size_grid -> {
-                    loadFragment(SizeGridFragment())
-                    menuItem.isChecked = true
-                }
-                R.id.nav_sales -> {
-                    loadFragment(SalesFragment())
-                    menuItem.isChecked = true
-                }
-                R.id.nav_receiving -> {
-                    loadFragment(ReceivingFragment())
-                    menuItem.isChecked = true
-                }
+                R.id.nav_cells -> { loadFragment(CellsFragment()); menuItem.isChecked = true }
+                R.id.nav_size_grid -> { loadFragment(SizeGridFragment()); menuItem.isChecked = true }
+                R.id.nav_sales -> { loadFragment(SalesFragment()); menuItem.isChecked = true }
+                R.id.nav_receiving -> { loadFragment(ReceivingFragment()); menuItem.isChecked = true }
+                R.id.nav_inventory -> { loadFragment(InventoryFragment()); menuItem.isChecked = true }
             }
             drawerLayout.closeDrawers()
             true
@@ -55,15 +43,14 @@ class MainActivity : AppCompatActivity() {
             showLogoutConfirmDialog()
         }
 
-        // Проверяем, нужно ли открыть размерную сетку
         if (intent.getBooleanExtra("OPEN_SIZE_GRID", false)) {
             loadFragment(SizeGridFragment())
             navigationView.setCheckedItem(R.id.nav_size_grid)
         } else {
-            // Загружаем фрагмент по умолчанию
             if (savedInstanceState == null) {
-                loadFragment(CellsFragment())
-                navigationView.setCheckedItem(R.id.nav_cells)
+                // Вкладка по умолчанию — Розмірна сітка
+                loadFragment(SizeGridFragment())
+                navigationView.setCheckedItem(R.id.nav_size_grid)
             }
         }
     }
@@ -100,7 +87,6 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Так, вийти") { _, _ ->
                 val prefs = getSharedPreferences("WarehousePrefs", MODE_PRIVATE)
                 prefs.edit().remove("warehouse_code").apply()
-
                 val intent = Intent(this, LoginActivity::class.java)
                 intent.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
                 startActivity(intent)

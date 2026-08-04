@@ -21,7 +21,11 @@
             android:id="@+id/nav_receiving"
             android:icon="@android:drawable/ic_menu_add"
             android:title="Прийом товару" />
-    </group>
 
+        <item
+            android:id="@+id/nav_inventory"
+            android:icon="@android:drawable/ic_menu_search"
+            android:title="Переучёт" />
+    </group>
 
 </menu>

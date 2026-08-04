@@ -6,7 +6,7 @@
     android:orientation="vertical"
     android:background="#FFFFFF">
 
-    <!-- Toolbar - МЯГКИЙ ЗЕЛЁНЫЙ -->
+    <!-- Toolbar -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="56dp"
@@ -56,6 +56,7 @@
             android:layout_height="wrap_content"
             android:orientation="vertical"
             android:padding="16dp">
+
             <!-- Статус -->
             <TextView
                 android:id="@+id/statusTextView"
@@ -66,6 +67,7 @@
                 android:textColor="#666666"
                 android:gravity="right"
                 android:layout_marginBottom="24dp" />
+
             <!-- Строка поиска -->
             <LinearLayout
                 android:layout_width="match_parent"
@@ -111,8 +113,6 @@
                 android:text="📋 Підсорт"
                 android:textSize="18sp" />
 
-
-
             <!-- Разделитель -->
             <View
                 android:layout_width="match_parent"
@@ -120,7 +120,7 @@
                 android:background="#CCCCCC"
                 android:layout_marginBottom="16dp" />
 
-            <!-- Артикул и Ячейка -->
+            <!-- Інфо про артикул: артикул → товар → ціна → знижка → комірка -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -128,15 +128,17 @@
                 android:padding="16dp"
                 android:layout_marginBottom="16dp">
 
+                <!-- артикул -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:orientation="horizontal">
+                    android:orientation="horizontal"
+                    android:layout_marginBottom="6dp">
 
                     <TextView
                         android:layout_width="80dp"
                         android:layout_height="wrap_content"
-                        android:text="Артикул:"
+                        android:text="артикул"
                         android:textSize="15sp"
                         android:textStyle="bold"
                         android:textColor="#000000" />
@@ -152,16 +154,106 @@
 
                 </LinearLayout>
 
+                <!-- товар (назва, перше слово) -->
                 <LinearLayout
+                    android:id="@+id/articleNameContainer"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:orientation="horizontal"
-                    android:layout_marginTop="8dp">
+                    android:layout_marginBottom="6dp"
+                    android:visibility="gone">
 
                     <TextView
                         android:layout_width="80dp"
                         android:layout_height="wrap_content"
-                        android:text="Комірка:"
+                        android:text="товар"
+                        android:textSize="15sp"
+                        android:textStyle="bold"
+                        android:textColor="#000000" />
+
+                    <TextView
+                        android:id="@+id/articleNameTextView"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="—"
+                        android:textSize="15sp"
+                        android:textColor="#000000" />
+
+                </LinearLayout>
+
+                <!-- Блок цен -->
+                <LinearLayout
+                    android:id="@+id/priceContainer"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:visibility="gone">
+
+                    <!-- ціна -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:layout_marginBottom="6dp">
+
+                        <TextView
+                            android:layout_width="80dp"
+                            android:layout_height="wrap_content"
+                            android:text="ціна"
+                            android:textSize="15sp"
+                            android:textStyle="bold"
+                            android:textColor="#000000" />
+
+                        <TextView
+                            android:id="@+id/priceFullTextView"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="—"
+                            android:textSize="15sp"
+                            android:textColor="#999999" />
+
+                    </LinearLayout>
+
+                    <!-- знижка -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:layout_marginBottom="6dp">
+
+                        <TextView
+                            android:layout_width="80dp"
+                            android:layout_height="wrap_content"
+                            android:text="знижка"
+                            android:textSize="15sp"
+                            android:textStyle="bold"
+                            android:textColor="#000000" />
+
+                        <TextView
+                            android:id="@+id/priceDiscountTextView"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="—"
+                            android:textSize="15sp"
+                            android:textStyle="bold" />
+
+                    </LinearLayout>
+
+                </LinearLayout>
+
+                <!-- комірка -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="80dp"
+                        android:layout_height="wrap_content"
+                        android:text="комірка"
                         android:textSize="15sp"
                         android:textStyle="bold"
                         android:textColor="#000000" />
@@ -179,29 +271,6 @@
 
             </LinearLayout>
 
-            <!-- Зображення артикулу -->
-            <FrameLayout
-                android:id="@+id/articleImageContainer"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="16dp"
-                android:background="#F5F5F5"
-                android:visibility="gone">
-
-                <ImageView
-                    android:id="@+id/articleImageView"
-                    android:layout_width="match_parent"
-                    android:layout_height="match_parent"
-                    android:scaleType="centerCrop" />
-
-                <ProgressBar
-                    android:id="@+id/articleImageProgress"
-                    android:layout_width="56dp"
-                    android:layout_height="56dp"
-                    android:layout_gravity="center" />
-
-            </FrameLayout>
-
             <!-- Разделитель -->
             <View
                 android:layout_width="match_parent"
@@ -215,6 +284,17 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical" />
+
+            <!-- Всього одиниць -->
+            <TextView
+                android:id="@+id/totalTextView"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:textSize="16sp"
+                android:textColor="#555555"
+                android:layout_marginTop="12dp"
+                android:visibility="gone" />
 
         </LinearLayout>
     </ScrollView>

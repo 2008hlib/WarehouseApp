@@ -207,13 +207,19 @@ class CellActivity : AppCompatActivity() {
             return
         }
 
-        // Если не нашли — ищем в Firebase
+        // Если не нашли локально — ищем в Firebase
         FirebaseManager.getArticleByBarcode(normalizedBarcode) { article ->
             runOnUiThread {
                 if (article != null) {
                     checkAndAddArticle(article)
                 } else {
-                    checkAndAddArticle(input)
+                    // Штрих-код не знайдено — показуємо помилку, нічого не додаємо
+                    playErrorSound()
+                    Toast.makeText(
+                        this,
+                        "❌ Штрих-код не знайдено в базі: $input",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
             }
         }
@@ -509,7 +515,7 @@ class CellActivity : AppCompatActivity() {
             .setTitle("Перейменувати комірку")
             .setView(input)
             .setPositiveButton("Зберегти") { _, _ ->
-                val newCellId = input.text.toString().trim().uppercase()
+                val newCellId = input.text.toString().trim()
                 if (newCellId.isNotEmpty() && newCellId != cellId) {
                     renameCell(newCellId)
                 }
