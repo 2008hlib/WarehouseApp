@@ -197,6 +197,12 @@ class CellActivity : AppCompatActivity() {
     }
 
     private fun handleBarcodeInput(input: String) {
+        // Якщо введено артикул напряму (містить літери) — додаємо без пошуку по штрих-коду
+        if (isArticleInput(input)) {
+            checkAndAddArticle(input)
+            return
+        }
+
         val normalizedBarcode = normalizeBarcode(input)
 
         // Сначала ищем в локальной базе (SharedPreferences)
@@ -223,6 +229,11 @@ class CellActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    // Якщо рядок містить хоча б одну літеру — це артикул, а не штрих-код
+    private fun isArticleInput(input: String): Boolean {
+        return input.any { it.isLetter() }
     }
 
     private fun getArticleFromLocalDatabase(barcode: String): String? {

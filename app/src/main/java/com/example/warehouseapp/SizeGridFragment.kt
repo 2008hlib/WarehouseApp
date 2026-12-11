@@ -66,6 +66,7 @@ class SizeGridFragment : Fragment() {
     private val sizeComments = mutableMapOf<String, String>()
     private var currentArticle: String = ""
     private var currentCell: String = ""
+    private var currentCells: List<String> = emptyList()
 
     private val PICK_EXCEL_FILE = 2
 
@@ -128,7 +129,16 @@ class SizeGridFragment : Fragment() {
         }
 
         cellValueTextView.setOnClickListener {
-            if (currentCell.isNotEmpty() && currentCell != "—") openCell(currentCell, currentArticle)
+            when {
+                currentCells.size == 1 -> openCell(currentCells[0], currentArticle)
+                currentCells.size > 1 -> {
+                    AlertDialog.Builder(requireContext())
+                        .setTitle("Оберіть комірку")
+                        .setItems(currentCells.toTypedArray()) { _, which ->
+                            openCell(currentCells[which], currentArticle)
+                        }.show()
+                }
+            }
         }
 
         searchEditText.showSoftInputOnFocus = false
@@ -374,15 +384,23 @@ class SizeGridFragment : Fragment() {
             priceContainer.visibility = View.GONE
             currentArticle = ""
             currentCell = ""
+            currentCells = emptyList()
         }
     }
 
     private fun findCellForArticle(article: String, callback: (String) -> Unit) {
         val sheetsCell = GoogleSheetsSync.getCellForArticle(article)
-        if (sheetsCell != null) { callback(sheetsCell); return }
+        if (sheetsCell != null) {
+            currentCells = listOf(sheetsCell)
+            callback(sheetsCell)
+            return
+        }
         FirebaseManager.findCellsWithArticle(article) { cells ->
-            val cell = cells.keys.firstOrNull() ?: ""
-            activity?.runOnUiThread { callback(cell) }
+            val cellList = cells.keys.toList()
+            activity?.runOnUiThread {
+                currentCells = cellList
+                callback(cellList.joinToString(", ").ifEmpty { "" })
+            }
         }
     }
 

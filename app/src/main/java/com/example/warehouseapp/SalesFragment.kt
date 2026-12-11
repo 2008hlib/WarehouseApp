@@ -347,7 +347,7 @@ class SalesFragment : Fragment() {
                 val inputStream: InputStream? = requireContext().contentResolver.openInputStream(uri)
                 val workbook = WorkbookFactory.create(inputStream)
                 val sheet = workbook.getSheetAt(0)
-                val articlesToFind = mutableListOf<Pair<String, String>>()
+                val articlesToFind = mutableListOf<Triple<String, String, Int>>()
 
                 for (i in 1 until sheet.physicalNumberOfRows) {
                     val row = sheet.getRow(i) ?: continue
@@ -355,7 +355,7 @@ class SalesFragment : Fragment() {
                     val size = row.getCell(1)?.toString()?.trim() ?: ""
                     val qty = row.getCell(2)?.toString()?.trim()?.toDoubleOrNull() ?: 0.0
                     if (qty <= 0) continue
-                    if (article.isNotEmpty()) articlesToFind.add(Pair(article, size))
+                    if (article.isNotEmpty()) articlesToFind.add(Triple(article, size, qty.toInt()))
                     if (i % 50 == 0) {
                         val progress = (i * 100) / sheet.physicalNumberOfRows
                         activity?.runOnUiThread { loadingTextView.text = "Читання файлу... $progress%" }
@@ -376,7 +376,7 @@ class SalesFragment : Fragment() {
         }.start()
     }
 
-    private fun searchArticlesInFirebase(articlesToFind: List<Pair<String, String>>) {
+    private fun searchArticlesInFirebase(articlesToFind: List<Triple<String, String, Int>>) {
         FirebaseManager.cellsRef.get().addOnSuccessListener { snapshot ->
             val articleToCell = mutableMapOf<String, String>()
             snapshot.children.forEach { cellSnapshot ->
@@ -388,9 +388,9 @@ class SalesFragment : Fragment() {
             }
 
             val grouped = mutableMapOf<Pair<String, String>, Int>()
-            for ((article, size) in articlesToFind) {
+            for ((article, size, qty) in articlesToFind) {
                 val key = Pair(article, size)
-                grouped[key] = (grouped[key] ?: 0) + 1
+                grouped[key] = (grouped[key] ?: 0) + qty
             }
 
             salesResults.clear()
@@ -525,7 +525,16 @@ class SalesFragment : Fragment() {
             val checkBox: CheckBox? = view.findViewById(R.id.saleCheckBox)
             view.findViewById<TextView>(R.id.articleTextView)?.text = result.article
             view.findViewById<TextView>(R.id.sizeTextView)?.text = result.size
-            view.findViewById<TextView>(R.id.quantityTextView)?.text = "${result.count} шт"
+            view.findViewById<TextView>(R.id.quantityTextView)?.apply {
+                text = "${result.count} шт"
+                if (result.count > 1) {
+                    setTextColor(Color.parseColor("#D32F2F"))
+                    setTypeface(null, android.graphics.Typeface.BOLD)
+                } else {
+                    setTextColor(Color.BLACK)
+                    setTypeface(null, android.graphics.Typeface.NORMAL)
+                }
+            }
             view.findViewById<TextView>(R.id.cellTextView)?.apply {
                 text = if (result.cellId.isNotEmpty()) result.cellId else "—"
                 setTextColor(if (result.cellId.isNotEmpty()) Color.parseColor("#388E3C") else Color.GRAY)
