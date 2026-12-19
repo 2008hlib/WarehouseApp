@@ -1,24 +1,24 @@
 package com.example.warehouseapp
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
 import android.graphics.Color
-import android.media.AudioManager
-import android.media.ToneGenerator
-import android.net.Uri
 import android.os.Bundle
-import android.os.Vibrator
-import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.view.inputmethod.InputMethodManager
-import android.widget.*
+import android.widget.BaseAdapter
+import android.widget.EditText
+import android.widget.ImageButton
+import android.widget.ListView
+import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 
 class CellActivity : AppCompatActivity() {
+
+    companion object {
+        const val CELL_ID = "CELL_ID"
+        const val HIGHLIGHT_ARTICLE = "HIGHLIGHT_ARTICLE"
+    }
 
     private lateinit var cellIdTextView: TextView
     private lateinit var commentEditText: EditText
@@ -26,19 +26,20 @@ class CellActivity : AppCompatActivity() {
     private lateinit var keyboardButton: ImageButton
     private lateinit var articlesListView: ListView
 
-    private var cellId: String = ""
-    private val articlesList = mutableListOf<ArticleItem>()
-    private lateinit var articlesAdapter: ArticleAdapter
+    private lateinit var feedback: Feedback
+    private lateinit var adapter: ArticleAdapter
 
-    private lateinit var toneGenerator: ToneGenerator
-    private lateinit var vibrator: Vibrator
+    private var cellId = ""
+    private var highlightPending: String? = null
 
-    private var highlightArticle: String? = null
+    /** Комірку видалено — коментар більше не зберігаємо, щоб не воскресити порожню комірку. */
+    private var cellGone = false
 
-    data class ArticleItem(
-        val article: String,
-        var comment: String = ""
-    )
+    private val articles = mutableListOf<ArticleItem>()
+
+    private class ArticleItem(val article: String, val comment: String)
+
+    private val storeListener: () -> Unit = { render() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -50,65 +51,49 @@ class CellActivity : AppCompatActivity() {
         keyboardButton = findViewById(R.id.keyboardButton)
         articlesListView = findViewById(R.id.articlesListView)
 
-        toneGenerator = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 100)
-        vibrator = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+        feedback = Feedback(this)
 
-        cellId = intent.getStringExtra("CELL_ID") ?: ""
-        highlightArticle = intent.getStringExtra("HIGHLIGHT_ARTICLE")
+        cellId = intent.getStringExtra(CELL_ID) ?: ""
+        highlightPending = intent.getStringExtra(HIGHLIGHT_ARTICLE)
 
         if (cellId.isEmpty()) {
-            Toast.makeText(this, "Помилка: ID комірки не вказано", Toast.LENGTH_LONG).show()
+            toast("Помилка: ID комірки не вказано", long = true)
             finish()
             return
         }
 
         cellIdTextView.text = "Комірка: $cellId"
 
-        articlesAdapter = ArticleAdapter(this, articlesList, highlightArticle)
-        articlesListView.adapter = articlesAdapter
+        adapter = ArticleAdapter(this, articles)
+        articlesListView.adapter = adapter
 
-        loadCellData()
-
-        searchEditText.showSoftInputOnFocus = false
-        searchEditText.requestFocus()
-
+        searchEditText.lockSoftKeyboard()
         searchEditText.setOnEditorActionListener { _, _, _ ->
             val input = searchEditText.text.toString().trim()
             if (input.isNotEmpty()) {
-                handleBarcodeInput(input)
+                handleInput(input)
                 searchEditText.text.clear()
             }
             true
         }
 
-        keyboardButton.setOnClickListener {
-            toggleKeyboard()
-        }
-
-        cellIdTextView.setOnClickListener {
-            showCellOptionsDialog()
-        }
-
-        commentEditText.setOnFocusChangeListener { _, hasFocus ->
-            if (!hasFocus) {
-                saveCellComment()
-            }
-        }
-
-        articlesListView.setOnItemClickListener { _, _, position, _ ->
-            showArticleOptionsDialog(position)
-        }
-
+        keyboardButton.setOnClickListener { searchEditText.toggleKeyboard() }
+        cellIdTextView.setOnClickListener { showCellOptionsDialog() }
+        commentEditText.setOnFocusChangeListener { _, hasFocus -> if (!hasFocus) saveCellComment() }
+        articlesListView.setOnItemClickListener { _, _, position, _ -> showArticleOptionsDialog(position) }
         articlesListView.setOnItemLongClickListener { _, _, position, _ ->
             showArticleLongPressDialog(position)
             true
         }
+
+        CellStore.addListener(storeListener)
+        CellStore.whenReady { render() }
     }
 
     override fun onResume() {
         super.onResume()
         searchEditText.requestFocus()
-        hideKeyboard()
+        searchEditText.hideKeyboard()
     }
 
     override fun onPause() {
@@ -118,248 +103,132 @@ class CellActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        if (::toneGenerator.isInitialized) {
-            toneGenerator.release()
+        CellStore.removeListener(storeListener)
+        if (::feedback.isInitialized) feedback.release()
+    }
+
+    // ── Відображення ───────────────────────────────────────────────────────
+
+    /** Перемальовує екран з живого знімка. Викликається при кожній зміні в базі. */
+    private fun render() {
+        val snap = CellStore.snapshot ?: return
+        val cell = snap.byId[cellId]
+
+        articles.clear()
+        var highlightPosition = -1
+        if (cell != null) {
+            cell.articles.forEachIndexed { i, article -> articles.add(ArticleItem(article, cell.articleComments[i])) }
+
+            // Не перезаписуємо коментар, поки його редагують
+            if (!commentEditText.hasFocus() && commentEditText.text.toString() != cell.comment) {
+                commentEditText.setText(cell.comment)
+            }
+
+            highlightPending?.let { target ->
+                highlightPending = null
+                val targetBase = Text.articleBase(target)
+                highlightPosition = articles.indexOfFirst {
+                    it.article.contains(target, ignoreCase = true) ||
+                            Text.articleBase(it.article).contains(targetBase, ignoreCase = true)
+                }
+            }
         }
-    }
 
-    private fun loadCellData() {
-        FirebaseManager.cellsRef.child(cellId).child("comment").get()
-            .addOnSuccessListener { snapshot ->
-                val comment = snapshot.getValue(String::class.java) ?: ""
-                commentEditText.setText(comment)
-            }
+        adapter.duplicates = snap.duplicates
+        adapter.highlighted = highlightPosition
+        adapter.notifyDataSetChanged()
 
-        loadArticles()
-    }
-
-    private fun loadArticles() {
-        FirebaseManager.cellsRef.child(cellId).get()
-            .addOnSuccessListener { snapshot ->
-                articlesList.clear()
-
-                snapshot.child("articles").children.forEachIndexed { index, articleSnapshot ->
-                    val article = articleSnapshot.getValue(String::class.java) ?: return@forEachIndexed
-                    val commentKey = "article_comments/$index"
-                    val comment = snapshot.child(commentKey).getValue(String::class.java) ?: ""
-                    articlesList.add(ArticleItem(article, comment))
-                }
-
-                articlesAdapter.notifyDataSetChanged()
-
-                highlightArticle?.let { highlight ->
-                    val position = articlesList.indexOfFirst {
-                        it.article.contains(highlight, ignoreCase = true) ||
-                                normalizeArticleForSearch(it.article).contains(normalizeArticleForSearch(highlight), ignoreCase = true)
-                    }
-                    if (position >= 0) {
-                        articlesListView.smoothScrollToPosition(position)
-                        articlesAdapter.highlightedPosition = position
-
-                        articlesListView.postDelayed({
-                            articlesAdapter.highlightedPosition = -1
-                            articlesAdapter.notifyDataSetChanged()
-                        }, 3000)
-                    }
-                }
-
-                checkForDuplicates()
-            }
-    }
-
-    private fun normalizeArticleForSearch(article: String): String {
-        val parts = article.split(".")
-        return if (parts.size > 3 && parts.last().matches(Regex("^[A-Z]{1,3}$"))) {
-            parts.dropLast(1).joinToString(".")
-        } else article
-    }
-
-    private fun checkForDuplicates() {
-        FirebaseManager.cellsRef.get().addOnSuccessListener { snapshot ->
-            val articleCounts = mutableMapOf<String, Int>()
-
-            snapshot.children.forEach { cellSnapshot ->
-                cellSnapshot.child("articles").children.forEach { articleSnapshot ->
-                    val article = articleSnapshot.getValue(String::class.java) ?: return@forEach
-                    articleCounts[article] = (articleCounts[article] ?: 0) + 1
-                }
-            }
-
-            val duplicates = articleCounts.filter { it.value > 1 }.keys
-            articlesAdapter.duplicateArticles = duplicates
-            articlesAdapter.notifyDataSetChanged()
+        if (highlightPosition >= 0) {
+            articlesListView.smoothScrollToPosition(highlightPosition)
+            articlesListView.postDelayed({
+                adapter.highlighted = -1
+                adapter.notifyDataSetChanged()
+            }, 3000)
         }
     }
 
     private fun saveCellComment() {
-        val comment = commentEditText.text.toString().trim()
-        FirebaseManager.cellsRef.child(cellId).child("comment").setValue(comment)
+        if (cellGone) return
+        val cell = CellStore.snapshot?.byId?.get(cellId) ?: return
+        val text = commentEditText.text.toString().trim()
+        if (text != cell.comment) CellStore.setCellComment(cellId, text)
     }
 
-    private fun handleBarcodeInput(input: String) {
-        // Якщо введено артикул напряму (містить літери) — додаємо без пошуку по штрих-коду
-        if (isArticleInput(input)) {
-            checkAndAddArticle(input)
+    // ── Скан / додавання ───────────────────────────────────────────────────
+
+    private fun handleInput(input: String) {
+        // Є літери — це артикул, а не штрихкод
+        if (input.any { it.isLetter() }) {
+            addScanned(input)
             return
         }
-
-        val normalizedBarcode = normalizeBarcode(input)
-
-        // Сначала ищем в локальной базе (SharedPreferences)
-        val localArticle = getArticleFromLocalDatabase(normalizedBarcode)
-
-        if (localArticle != null) {
-            checkAndAddArticle(localArticle)
-            return
-        }
-
-        // Если не нашли локально — ищем в Firebase
-        FirebaseManager.getArticleByBarcode(normalizedBarcode) { article ->
-            runOnUiThread {
-                if (article != null) {
-                    checkAndAddArticle(article)
-                } else {
-                    // Штрих-код не знайдено — показуємо помилку, нічого не додаємо
-                    playErrorSound()
-                    Toast.makeText(
-                        this,
-                        "❌ Штрих-код не знайдено в базі: $input",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-            }
-        }
-    }
-
-    // Якщо рядок містить хоча б одну літеру — це артикул, а не штрих-код
-    private fun isArticleInput(input: String): Boolean {
-        return input.any { it.isLetter() }
-    }
-
-    private fun getArticleFromLocalDatabase(barcode: String): String? {
-        try {
-            val prefs = getSharedPreferences("SizeGridPrefs", MODE_PRIVATE)
-            val jsonString = prefs.getString("excel_data", null) ?: return null
-
-            val json = org.json.JSONObject(jsonString)
-            val barcodeJson = json.optJSONObject("barcodeToArticle") ?: return null
-
-            if (barcodeJson.has(barcode)) {
-                return barcodeJson.getString(barcode)
-            }
-
-            val barcodeWithZero = "0$barcode"
-            if (barcodeJson.has(barcodeWithZero)) {
-                return barcodeJson.getString(barcodeWithZero)
-            }
-
-            if (barcode.startsWith("0")) {
-                val barcodeWithoutZero = barcode.substring(1)
-                if (barcodeJson.has(barcodeWithoutZero)) {
-                    return barcodeJson.getString(barcodeWithoutZero)
-                }
-            }
-
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-        return null
-    }
-
-    private fun normalizeBarcode(barcode: String): String {
-        return if (barcode.startsWith("0") && barcode.length > 1) barcode.substring(1) else barcode
-    }
-
-    private fun checkAndAddArticle(article: String) {
-        FirebaseManager.findCellsWithArticle(article) { cellsWithArticle ->
-            if (cellsWithArticle.isEmpty()) {
-                addArticleToCell(article)
-            } else if (cellsWithArticle.containsKey(cellId)) {
-                showDuplicateInSameCellDialog(article)
+        Catalog.resolveBarcode(input) { article ->
+            if (article != null) {
+                addScanned(article)
             } else {
-                showDuplicateInOtherCellDialog(article, cellsWithArticle)
+                feedback.error()
+                toast("❌ Штрих-код не знайдено в базі: $input")
+            }
+        }
+    }
+
+    private fun addScanned(article: String) {
+        CellStore.whenReady {
+            val cells = CellStore.snapshot?.cellsFor(article).orEmpty()
+            when {
+                cells.isEmpty() -> addArticle(article)
+                cellId in cells -> showDuplicateInSameCellDialog(article)
+                else -> showDuplicateInOtherCellDialog(article, cells)
+            }
+        }
+    }
+
+    private fun addArticle(article: String) {
+        // Звук одразу: локальний індекс оновлюється миттєво, підтвердження сервера може йти довше
+        feedback.success()
+        CellStore.addArticle(cellId, article) { ok ->
+            if (!ok) {
+                feedback.error()
+                toast("Помилка додавання")
             }
         }
     }
 
     private fun showDuplicateInSameCellDialog(article: String) {
-        playWarningSound()
-
+        feedback.warning()
         AlertDialog.Builder(this)
             .setTitle("⚠️ Артикул вже в цій комірці")
             .setMessage("Артикул \"$article\" вже є в комірці $cellId.\n\nДодати копію?")
-            .setPositiveButton("Так, додати") { _, _ ->
-                addArticleToCell(article)
-            }
+            .setPositiveButton("Так, додати") { _, _ -> addArticle(article) }
             .setNegativeButton("Скасувати", null)
             .show()
     }
 
-    private fun showDuplicateInOtherCellDialog(article: String, cellsWithArticle: Map<String, Int>) {
-        playWarningSound()
-
-        val otherCells = cellsWithArticle.keys.joinToString(", ")
-
+    private fun showDuplicateInOtherCellDialog(article: String, cells: List<String>) {
+        feedback.warning()
         AlertDialog.Builder(this)
             .setTitle("⚠️ Артикул знайдено в інших комірках")
-            .setMessage("Артикул \"$article\" знайдено в: $otherCells\n\nЩо зробити?")
-            .setPositiveButton("Додати копію") { _, _ ->
-                addArticleToCell(article)
-            }
+            .setMessage("Артикул \"$article\" знайдено в: ${cells.joinToString(", ")}\n\nЩо зробити?")
+            .setPositiveButton("Додати копію") { _, _ -> addArticle(article) }
             .setNeutralButton("Перемістити сюди") { _, _ ->
-                moveArticleToThisCell(article, cellsWithArticle.keys.first())
-            }
-            .setNegativeButton("Скасувати", null)
-            .show()
-    }
-
-    private fun addArticleToCell(article: String) {
-        FirebaseManager.addArticleToCell(cellId, article) { success ->
-            if (success) {
-                playSuccessSound()
-                loadArticles()
-            } else {
-                playErrorSound()
-                Toast.makeText(this, "Помилка додавання", Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-
-    private fun moveArticleToThisCell(article: String, fromCellId: String) {
-        FirebaseManager.cellsRef.child(fromCellId).child("articles").get()
-            .addOnSuccessListener { snapshot ->
-                val articles = mutableListOf<String>()
-                snapshot.children.forEach { child ->
-                    child.getValue(String::class.java)?.let { articles.add(it) }
-                }
-
-                val index = articles.indexOf(article)
-                if (index >= 0) {
-                    articles.removeAt(index)
-
-                    if (articles.isEmpty()) {
-                        FirebaseManager.cellsRef.child(fromCellId).removeValue()
-                            .addOnSuccessListener {
-                                addArticleToCell(article)
-                            }
-                    } else {
-                        FirebaseManager.cellsRef.child(fromCellId).child("articles").setValue(articles)
-                            .addOnSuccessListener {
-                                addArticleToCell(article)
-                            }
+                CellStore.moveArticle(article, cells.first(), cellId) { ok ->
+                    if (ok) feedback.success() else {
+                        feedback.error()
+                        toast("Помилка переміщення")
                     }
                 }
             }
+            .setNegativeButton("Скасувати", null)
+            .show()
     }
 
+    // ── Дії з артикулом ────────────────────────────────────────────────────
+
     private fun showArticleOptionsDialog(position: Int) {
-        val articleItem = articlesList[position]
-
-        val options = arrayOf("✏️ Редагувати", "🗑️ Видалити")
-
+        val item = articles.getOrNull(position) ?: return
         AlertDialog.Builder(this)
-            .setTitle(articleItem.article)
-            .setItems(options) { _, which ->
+            .setTitle(item.article)
+            .setItems(arrayOf("✏️ Редагувати", "🗑️ Видалити")) { _, which ->
                 when (which) {
                     0 -> showEditArticleDialog(position)
                     1 -> showDeleteArticleDialog(position)
@@ -369,84 +238,44 @@ class CellActivity : AppCompatActivity() {
     }
 
     private fun showArticleLongPressDialog(position: Int) {
-        val articleItem = articlesList[position]
-
-        val options = arrayOf(
-            "📋 Скопіювати в буфер",
-            "💬 Додати коментар",
-            "📐 Розмірна сітка",
-            "🌐 Знайти в інтернеті"
-        )
-
+        val item = articles.getOrNull(position) ?: return
+        val options = arrayOf("📋 Скопіювати в буфер", "💬 Додати коментар", "📐 Розмірна сітка", "🌐 Знайти в інтернеті")
         AlertDialog.Builder(this)
-            .setTitle(articleItem.article)
+            .setTitle(item.article)
             .setItems(options) { _, which ->
                 when (which) {
-                    0 -> copyToClipboard(articleItem.article)
+                    0 -> copyArticle(item.article)
                     1 -> showAddArticleCommentDialog(position)
-                    2 -> openSizeGrid(articleItem.article)
-                    3 -> searchInInternet(articleItem.article)
+                    2 -> openSizeGrid(item.article)
+                    3 -> searchInInternet(item.article)
                 }
             }
             .show()
     }
 
-    private fun copyToClipboard(text: String) {
-        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val clip = ClipData.newPlainText("article", text)
-        clipboard.setPrimaryClip(clip)
-        Toast.makeText(this, "✓ Скопійовано: $text", Toast.LENGTH_SHORT).show()
-    }
-
     private fun showAddArticleCommentDialog(position: Int) {
-        val articleItem = articlesList[position]
+        val item = articles.getOrNull(position) ?: return
         val input = EditText(this)
-        input.setText(articleItem.comment)
+        input.setText(item.comment)
         input.hint = "Коментар до артикулу"
 
         AlertDialog.Builder(this)
             .setTitle("Коментар")
-            .setMessage("Артикул: ${articleItem.article}")
+            .setMessage("Артикул: ${item.article}")
             .setView(input)
             .setPositiveButton("Зберегти") { _, _ ->
-                val comment = input.text.toString().trim()
-                saveArticleComment(position, comment)
+                CellStore.setArticleComment(cellId, position, input.text.toString().trim()) { ok ->
+                    toast(if (ok) "✓ Коментар збережено" else "Помилка збереження")
+                }
             }
             .setNegativeButton("Скасувати", null)
             .show()
     }
 
-    private fun saveArticleComment(position: Int, comment: String) {
-        FirebaseManager.cellsRef.child(cellId).child("article_comments/$position").setValue(comment)
-            .addOnSuccessListener {
-                articlesList[position].comment = comment
-                articlesAdapter.notifyDataSetChanged()
-                Toast.makeText(this, "✓ Коментар збережено", Toast.LENGTH_SHORT).show()
-            }
-            .addOnFailureListener {
-                Toast.makeText(this, "Помилка збереження", Toast.LENGTH_SHORT).show()
-            }
-    }
-
-    private fun openSizeGrid(article: String) {
-        val normalizedArticle = normalizeArticleForSearch(article)
-        val intent = Intent(this, MainActivity::class.java)
-        intent.putExtra("OPEN_SIZE_GRID", true)
-        intent.putExtra("SEARCH_ARTICLE", normalizedArticle)
-        startActivity(intent)
-    }
-
-    private fun searchInInternet(article: String) {
-        val normalizedArticle = normalizeArticleForSearch(article)
-        val url = "https://www.google.com/search?q=$normalizedArticle"
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-        startActivity(intent)
-    }
-
     private fun showEditArticleDialog(position: Int) {
-        val articleItem = articlesList[position]
+        val item = articles.getOrNull(position) ?: return
         val input = EditText(this)
-        input.setText(articleItem.article)
+        input.setText(item.article)
 
         AlertDialog.Builder(this)
             .setTitle("Редагувати артикул")
@@ -454,62 +283,47 @@ class CellActivity : AppCompatActivity() {
             .setPositiveButton("Зберегти") { _, _ ->
                 val newArticle = input.text.toString().trim()
                 if (newArticle.isNotEmpty()) {
-                    updateArticle(position, newArticle)
+                    CellStore.updateArticle(cellId, position, item.article, newArticle) { ok ->
+                        toast(if (ok) "✓ Артикул оновлено" else "Помилка оновлення")
+                    }
                 }
             }
             .setNegativeButton("Скасувати", null)
             .show()
-    }
-
-    private fun updateArticle(position: Int, newArticle: String) {
-        FirebaseManager.updateArticleInCell(cellId, position, newArticle) { success ->
-            if (success) {
-                Toast.makeText(this, "✓ Артикул оновлено", Toast.LENGTH_SHORT).show()
-                loadArticles()
-            } else {
-                Toast.makeText(this, "Помилка оновлення", Toast.LENGTH_SHORT).show()
-            }
-        }
     }
 
     private fun showDeleteArticleDialog(position: Int) {
-        val articleItem = articlesList[position]
-
+        val item = articles.getOrNull(position) ?: return
         AlertDialog.Builder(this)
             .setTitle("⚠️ Видалити артикул?")
-            .setMessage("Видалити \"${articleItem.article}\" з комірки $cellId?")
-            .setPositiveButton("Так, видалити") { _, _ ->
-                deleteArticle(position)
-            }
+            .setMessage("Видалити \"${item.article}\" з комірки $cellId?")
+            .setPositiveButton("Так, видалити") { _, _ -> deleteArticle(position, item.article) }
             .setNegativeButton("Скасувати", null)
             .show()
     }
 
-    private fun deleteArticle(position: Int) {
-        FirebaseManager.removeArticleFromCell(cellId, position) { success ->
-            if (success) {
-                Toast.makeText(this, "✓ Артикул видалено", Toast.LENGTH_SHORT).show()
-
-                if (articlesList.size <= 1) {
-                    FirebaseManager.cellsRef.child(cellId).removeValue()
-                        .addOnSuccessListener {
-                            finish()
-                        }
-                } else {
-                    loadArticles()
+    private fun deleteArticle(position: Int, article: String) {
+        val wasLast = articles.size <= 1
+        CellStore.removeArticle(cellId, position, article) { ok ->
+            if (ok) {
+                toast("✓ Артикул видалено")
+                // Остання позиція видаляє і саму комірку
+                if (wasLast) {
+                    cellGone = true
+                    finish()
                 }
             } else {
-                Toast.makeText(this, "Помилка видалення", Toast.LENGTH_SHORT).show()
+                toast("Помилка видалення")
             }
         }
     }
 
-    private fun showCellOptionsDialog() {
-        val options = arrayOf("✏️ Перейменувати комірку", "🗑️ Видалити комірку")
+    // ── Дії з коміркою ─────────────────────────────────────────────────────
 
+    private fun showCellOptionsDialog() {
         AlertDialog.Builder(this)
             .setTitle("Комірка: $cellId")
-            .setItems(options) { _, which ->
+            .setItems(arrayOf("✏️ Перейменувати комірку", "🗑️ Видалити комірку")) { _, which ->
                 when (which) {
                     0 -> showRenameCellDialog()
                     1 -> showDeleteCellDialog()
@@ -526,28 +340,27 @@ class CellActivity : AppCompatActivity() {
             .setTitle("Перейменувати комірку")
             .setView(input)
             .setPositiveButton("Зберегти") { _, _ ->
-                val newCellId = input.text.toString().trim()
-                if (newCellId.isNotEmpty() && newCellId != cellId) {
-                    renameCell(newCellId)
-                }
+                val newId = input.text.toString().trim()
+                if (newId.isNotEmpty() && newId != cellId) renameCell(newId)
             }
             .setNegativeButton("Скасувати", null)
             .show()
     }
 
-    private fun renameCell(newCellId: String) {
-        FirebaseManager.cellsRef.child(cellId).get().addOnSuccessListener { snapshot ->
-            val data = snapshot.value
-
-            FirebaseManager.cellsRef.child(newCellId).setValue(data)
-                .addOnSuccessListener {
-                    FirebaseManager.cellsRef.child(cellId).removeValue()
-                        .addOnSuccessListener {
-                            cellId = newCellId
-                            cellIdTextView.text = "Комірка: $cellId"
-                            Toast.makeText(this, "✓ Комірку перейменовано", Toast.LENGTH_SHORT).show()
-                        }
-                }
+    private fun renameCell(newId: String) {
+        if (!isValidCellId(newId)) {
+            toast(INVALID_CELL_ID_MESSAGE, long = true)
+            return
+        }
+        CellStore.renameCell(cellId, newId) { ok ->
+            if (ok) {
+                cellId = newId
+                cellIdTextView.text = "Комірка: $cellId"
+                render()
+                toast("✓ Комірку перейменовано")
+            } else {
+                toast("Не вдалося перейменувати: назва \"$newId\" вже зайнята", long = true)
+            }
         }
     }
 
@@ -556,89 +369,51 @@ class CellActivity : AppCompatActivity() {
             .setTitle("⚠️ Видалити комірку?")
             .setMessage("Ви впевнені, що хочете видалити комірку $cellId з усіма артикулами?\n\nЦю дію не можна скасувати!")
             .setPositiveButton("Так, видалити") { _, _ ->
-                deleteCell()
+                CellStore.deleteCells(listOf(cellId)) { ok ->
+                    if (ok) {
+                        cellGone = true
+                        toast("✓ Комірку видалено")
+                        finish()
+                    } else {
+                        toast("Помилка видалення")
+                    }
+                }
             }
             .setNegativeButton("Скасувати", null)
             .show()
     }
 
-    private fun deleteCell() {
-        FirebaseManager.cellsRef.child(cellId).removeValue()
-            .addOnSuccessListener {
-                Toast.makeText(this, "✓ Комірку видалено", Toast.LENGTH_SHORT).show()
-                finish()
-            }
-            .addOnFailureListener {
-                Toast.makeText(this, "Помилка видалення", Toast.LENGTH_SHORT).show()
-            }
-    }
+    // ── Адаптер ────────────────────────────────────────────────────────────
 
-    private fun toggleKeyboard() {
-        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-        if (searchEditText.showSoftInputOnFocus) {
-            imm.hideSoftInputFromWindow(searchEditText.windowToken, 0)
-            searchEditText.showSoftInputOnFocus = false
-        } else {
-            searchEditText.showSoftInputOnFocus = true
-            searchEditText.requestFocus()
-            imm.showSoftInput(searchEditText, InputMethodManager.SHOW_IMPLICIT)
-        }
-    }
-
-    private fun hideKeyboard() {
-        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-        imm.hideSoftInputFromWindow(searchEditText.windowToken, 0)
-        searchEditText.showSoftInputOnFocus = false
-    }
-
-    private fun playSuccessSound() {
-        toneGenerator.startTone(ToneGenerator.TONE_PROP_ACK, 150)
-    }
-
-    private fun playWarningSound() {
-        toneGenerator.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 200)
-        vibrator.vibrate(200)
-    }
-
-    private fun playErrorSound() {
-        toneGenerator.startTone(ToneGenerator.TONE_CDMA_ABBR_ALERT, 300)
-        vibrator.vibrate(300)
-    }
-
-    class ArticleAdapter(
+    private class ArticleAdapter(
         private val context: Context,
-        private val articles: List<ArticleItem>,
-        private val highlightArticle: String?
-    ) : ArrayAdapter<ArticleItem>(context, android.R.layout.simple_list_item_2, articles) {
+        private val items: List<ArticleItem>
+    ) : BaseAdapter() {
 
-        var duplicateArticles: Set<String> = emptySet()
-        var highlightedPosition: Int = -1
+        var duplicates: Set<String> = emptySet()
+        var highlighted = -1
+
+        override fun getCount() = items.size
+        override fun getItem(position: Int) = items[position]
+        override fun getItemId(position: Int) = position.toLong()
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-            val view = convertView ?: LayoutInflater.from(context).inflate(
-                android.R.layout.simple_list_item_2, parent, false
-            )
-
-            val articleItem = articles[position]
+            val view = convertView ?: View.inflate(context, android.R.layout.simple_list_item_2, null)
+            val item = items[position]
             val text1 = view.findViewById<TextView>(android.R.id.text1)
             val text2 = view.findViewById<TextView>(android.R.id.text2)
 
-            text1.text = articleItem.article
-            text2.text = if (articleItem.comment.isNotEmpty()) articleItem.comment else "—"
-            text2.setTextColor(if (articleItem.comment.isNotEmpty()) Color.DKGRAY else Color.LTGRAY)
+            text1.text = item.article
+            text2.text = item.comment.ifEmpty { "—" }
+            text2.setTextColor(if (item.comment.isNotEmpty()) Color.DKGRAY else Color.LTGRAY)
 
-            when {
-                position == highlightedPosition -> {
-                    view.setBackgroundColor(Color.parseColor("#A5D6A7"))
+            view.setBackgroundColor(
+                when {
+                    position == highlighted -> Color.parseColor("#A5D6A7")
+                    item.article in duplicates -> Color.parseColor("#FFCDD2")
+                    else -> Color.TRANSPARENT
                 }
-                duplicateArticles.contains(articleItem.article) -> {
-                    view.setBackgroundColor(Color.parseColor("#FFCDD2"))
-                }
-                else -> {
-                    view.setBackgroundColor(Color.TRANSPARENT)
-                }
-            }
-
+            )
             return view
         }
     }

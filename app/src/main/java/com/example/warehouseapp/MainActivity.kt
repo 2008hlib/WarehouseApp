@@ -11,6 +11,11 @@ import com.google.android.material.navigation.NavigationView
 
 class MainActivity : AppCompatActivity() {
 
+    companion object {
+        const val OPEN_SIZE_GRID = "OPEN_SIZE_GRID"
+        const val SEARCH_ARTICLE = "SEARCH_ARTICLE"
+    }
+
     private lateinit var drawerLayout: DrawerLayout
     private lateinit var navigationView: NavigationView
     private lateinit var navDrawer: LinearLayout
@@ -19,20 +24,27 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        // Дані завантажуються у фоні одразу після входу, до відкриття першого екрана
         FirebaseManager.init(this)
-        GoogleSheetsSync.startPolling()
+        CellStore.start()
+        Catalog.init(this)
 
         drawerLayout = findViewById(R.id.drawerLayout)
         navigationView = findViewById(R.id.navigationView)
         navDrawer = findViewById(R.id.navDrawer)
 
         navigationView.setNavigationItemSelectedListener { menuItem ->
-            when (menuItem.itemId) {
-                R.id.nav_cells -> { loadFragment(CellsFragment()); menuItem.isChecked = true }
-                R.id.nav_size_grid -> { loadFragment(SizeGridFragment()); menuItem.isChecked = true }
-                R.id.nav_sales -> { loadFragment(SalesFragment()); menuItem.isChecked = true }
-                R.id.nav_receiving -> { loadFragment(ReceivingFragment()); menuItem.isChecked = true }
-                R.id.nav_inventory -> { loadFragment(InventoryFragment()); menuItem.isChecked = true }
+            val fragment: Fragment? = when (menuItem.itemId) {
+                R.id.nav_cells -> CellsFragment()
+                R.id.nav_size_grid -> SizeGridFragment()
+                R.id.nav_sales -> SalesFragment()
+                R.id.nav_receiving -> ReceivingFragment()
+                R.id.nav_inventory -> InventoryFragment()
+                else -> null
+            }
+            if (fragment != null) {
+                loadFragment(fragment)
+                menuItem.isChecked = true
             }
             drawerLayout.closeDrawers()
             true
@@ -43,26 +55,23 @@ class MainActivity : AppCompatActivity() {
             showLogoutConfirmDialog()
         }
 
-        if (intent.getBooleanExtra("OPEN_SIZE_GRID", false)) {
-            loadFragment(SizeGridFragment())
-            navigationView.setCheckedItem(R.id.nav_size_grid)
-        } else {
-            if (savedInstanceState == null) {
-                // Вкладка по умолчанию — Розмірна сітка
-                loadFragment(SizeGridFragment())
-                navigationView.setCheckedItem(R.id.nav_size_grid)
-            }
+        // Вкладка за замовчуванням — розмірна сітка
+        if (savedInstanceState == null || intent.getBooleanExtra(OPEN_SIZE_GRID, false)) {
+            showSizeGrid()
         }
     }
 
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
-        intent?.let {
-            if (it.getBooleanExtra("OPEN_SIZE_GRID", false)) {
-                loadFragment(SizeGridFragment())
-                navigationView.setCheckedItem(R.id.nav_size_grid)
-            }
+        if (intent != null && intent.getBooleanExtra(OPEN_SIZE_GRID, false)) {
+            setIntent(intent)
+            showSizeGrid()
         }
+    }
+
+    private fun showSizeGrid() {
+        loadFragment(SizeGridFragment())
+        navigationView.setCheckedItem(R.id.nav_size_grid)
     }
 
     private fun loadFragment(fragment: Fragment) {
@@ -75,21 +84,16 @@ class MainActivity : AppCompatActivity() {
         drawerLayout.openDrawer(navDrawer)
     }
 
-    override fun onDestroy() {
-        super.onDestroy()
-        GoogleSheetsSync.stopPolling()
-    }
-
     private fun showLogoutConfirmDialog() {
         AlertDialog.Builder(this)
             .setTitle("Вихід")
-            .setMessage("Ви впевнені, що хочете вийти зі складу\n ${FirebaseManager.getWarehouseCode()}?")
+            .setMessage("Ви впевнені, що хочете вийти зі складу\n ${FirebaseManager.warehouseCode}?")
             .setPositiveButton("Так, вийти") { _, _ ->
-                val prefs = getSharedPreferences("WarehousePrefs", MODE_PRIVATE)
-                prefs.edit().remove("warehouse_code").apply()
-                val intent = Intent(this, LoginActivity::class.java)
-                intent.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
-                startActivity(intent)
+                getSharedPreferences(LoginActivity.PREFS_NAME, MODE_PRIVATE)
+                    .edit().remove(LoginActivity.WAREHOUSE_CODE).apply()
+                startActivity(Intent(this, LoginActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+                })
                 finish()
             }
             .setNegativeButton("Скасувати", null)

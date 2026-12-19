@@ -1,0 +1,176 @@
+package com.example.warehouseapp
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.media.AudioManager
+import android.media.ToneGenerator
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import android.widget.Toast
+import java.util.concurrent.Executors
+
+/** Фонові задачі та повернення результату в UI-потік. */
+object Bg {
+    private val pool = Executors.newFixedThreadPool(2)
+    private val main = Handler(Looper.getMainLooper())
+
+    fun io(work: () -> Unit) {
+        pool.execute(work)
+    }
+
+    fun ui(work: () -> Unit) {
+        main.post(work)
+    }
+}
+
+/** Ключ для сортування комірок: спочатку група, потім літери, потім число. */
+data class CellKey(val group: Int, val letters: String, val number: Int) : Comparable<CellKey> {
+    override fun compareTo(other: CellKey): Int {
+        var c = group.compareTo(other.group)
+        if (c != 0) return c
+        c = letters.compareTo(other.letters)
+        if (c != 0) return c
+        return number.compareTo(other.number)
+    }
+}
+
+/** Нормалізація штрихкодів, артикулів та ключів сортування. Усі Regex створюються один раз. */
+object Text {
+    private val COLOR_SUFFIX = Regex("^[A-Z]{1,3}$")
+    private val SIMPLE_CELL = Regex("^([A-Za-z])(\\d+)$")
+    private val COMPLEX_CELL = Regex("^([A-Za-zА-Яа-яЁёІіЇїЄє ]+)(\\d+)$")
+
+    /** Прибирає хвіст ".0" та один ведучий нуль. */
+    fun barcode(raw: String): String {
+        var b = raw.trim()
+        if (b.endsWith(".0")) b = b.dropLast(2)
+        if (b.length > 1 && b[0] == '0') b = b.substring(1)
+        return b
+    }
+
+    /** Прибирає суфікс кольору/варіанту (1–3 великі літери) з артикулу виду A.B.C.XX. */
+    fun articleBase(article: String): String {
+        if (article.indexOf('.') < 0) return article
+        val parts = article.split('.')
+        return if (parts.size > 3 && COLOR_SUFFIX.matches(parts.last()))
+            parts.dropLast(1).joinToString(".") else article
+    }
+
+    fun sizeOrder(size: String): Double = when (size.uppercase()) {
+        "XXS" -> 1.0; "XS" -> 2.0; "S" -> 3.0; "M" -> 4.0
+        "L" -> 5.0; "XL" -> 6.0; "XXL" -> 7.0; "XXXL" -> 8.0
+        else -> size.toDoubleOrNull()?.let { it + 1000.0 } ?: 9999.0
+    }
+
+    /** Сортування списку комірок: A1, A2, …, KIDS 1, …, решта. */
+    fun cellKey(id: String): CellKey {
+        val t = id.trim()
+        SIMPLE_CELL.find(t)?.let {
+            return CellKey(0, it.groupValues[1].uppercase(), it.groupValues[2].toIntOrNull() ?: Int.MAX_VALUE)
+        }
+        COMPLEX_CELL.find(t)?.let {
+            return CellKey(1, it.groupValues[1].uppercase(), it.groupValues[2].toIntOrNull() ?: Int.MAX_VALUE)
+        }
+        return CellKey(2, t.uppercase(), 0)
+    }
+
+    /** Сортування маршруту збору (підсорт, продажі): літери комірки, потім число. */
+    fun routeKey(cellId: String): CellKey =
+        CellKey(0, cellId.filter { it.isLetter() }.uppercase(), cellId.filter { it.isDigit() }.toIntOrNull() ?: 0)
+}
+
+// ── Спільні дії ────────────────────────────────────────────────────────────
+
+/** Firebase не дозволяє у ключах символи . $ # [ ] / */
+fun isValidCellId(id: String): Boolean = id.isNotEmpty() && id.none { it in ".$#[]/" }
+
+const val INVALID_CELL_ID_MESSAGE = "Назва не може містити символи . $ # [ ] /"
+
+fun Context.toast(message: String, long: Boolean = false) {
+    Toast.makeText(this, message, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
+}
+
+fun Context.openCell(cellId: String, highlightArticle: String? = null) {
+    startActivity(Intent(this, CellActivity::class.java).apply {
+        putExtra(CellActivity.CELL_ID, cellId)
+        highlightArticle?.let { putExtra(CellActivity.HIGHLIGHT_ARTICLE, it) }
+    })
+}
+
+fun Context.openSizeGrid(article: String) {
+    startActivity(Intent(this, MainActivity::class.java).apply {
+        putExtra(MainActivity.OPEN_SIZE_GRID, true)
+        putExtra(MainActivity.SEARCH_ARTICLE, article)
+    })
+}
+
+fun Context.searchInInternet(article: String) {
+    val query = Uri.encode(Text.articleBase(article))
+    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=$query")))
+}
+
+fun Context.copyArticle(article: String) {
+    val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    clipboard.setPrimaryClip(ClipData.newPlainText("article", article))
+    toast("✓ Скопійовано: $article")
+}
+
+// ── Клавіатура для полів сканера ───────────────────────────────────────────
+// Поле сканера за замовчуванням не показує екранну клавіатуру.
+
+fun EditText.lockSoftKeyboard() {
+    showSoftInputOnFocus = false
+    requestFocus()
+}
+
+fun EditText.hideKeyboard() {
+    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+    imm.hideSoftInputFromWindow(windowToken, 0)
+    showSoftInputOnFocus = false
+}
+
+fun EditText.showKeyboard() {
+    showSoftInputOnFocus = true
+    requestFocus()
+    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+    imm.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+}
+
+fun EditText.toggleKeyboard() {
+    if (showSoftInputOnFocus) hideKeyboard() else showKeyboard()
+}
+
+// ── Звук і вібрація ────────────────────────────────────────────────────────
+
+class Feedback(context: Context) {
+    private val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 100)
+    private val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+
+    fun success() { tone.startTone(ToneGenerator.TONE_PROP_ACK, 150) }
+    fun beep() { tone.startTone(ToneGenerator.TONE_PROP_BEEP, 100) }
+
+    fun warning() {
+        tone.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 200)
+        vibrate(200)
+    }
+
+    fun error() {
+        tone.startTone(ToneGenerator.TONE_CDMA_ABBR_ALERT, 300)
+        vibrate(300)
+    }
+
+    fun release() {
+        tone.release()
+    }
+
+    private fun vibrate(ms: Long) {
+        vibrator.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE))
+    }
+}

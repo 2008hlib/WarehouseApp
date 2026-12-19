@@ -4,20 +4,19 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
-import android.media.AudioManager
-import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Bundle
-import android.os.Vibrator
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.view.inputmethod.InputMethodManager
-import android.widget.*
+import android.widget.BaseAdapter
+import android.widget.EditText
+import android.widget.ImageButton
+import android.widget.ListView
+import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.Fragment
-import org.apache.poi.ss.usermodel.WorkbookFactory
-import java.io.InputStream
 
 class ReceivingFragment : Fragment() {
 
@@ -28,20 +27,19 @@ class ReceivingFragment : Fragment() {
     private lateinit var keyboardButton: ImageButton
     private lateinit var statusTextView: TextView
     private lateinit var itemsListView: ListView
-    private var articleToCellsCache = mutableMapOf<String, String>()
-    private val receivingItems = mutableListOf<ReceivingItem>()
-    private lateinit var receivingAdapter: ReceivingAdapter
 
-    private lateinit var toneGenerator: ToneGenerator
-    private lateinit var vibrator: Vibrator
+    private val items = mutableListOf<ReceivingItem>()
+    private lateinit var adapter: ReceivingAdapter
+    private lateinit var feedback: Feedback
 
-    private val PICK_EXCEL_FILE = 4
+    /** Артикул у нижньому регістрі → позиція в списку. Точний збіг без обходу списку. */
+    private val indexByArticle = HashMap<String, Int>()
 
-    data class ReceivingItem(
-        val article: String,
-        val expected: Int,
-        var scanned: Int = 0
-    )
+    private class ReceivingItem(val article: String, var expected: Int, var scanned: Int = 0)
+
+    private val pickExcel = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK) result.data?.data?.let { loadExcelFile(it) }
+    }
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View? {
         return inflater.inflate(R.layout.fragment_receiving, container, false)
@@ -58,17 +56,22 @@ class ReceivingFragment : Fragment() {
         statusTextView = view.findViewById(R.id.statusTextView)
         itemsListView = view.findViewById(R.id.itemsListView)
 
-        toneGenerator = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 100)
-        vibrator = requireContext().getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
-
-        receivingAdapter = ReceivingAdapter(requireContext(), receivingItems)
-        itemsListView.adapter = receivingAdapter
+        feedback = Feedback(requireContext())
+        adapter = ReceivingAdapter(requireContext())
+        itemsListView.adapter = adapter
 
         menuButton.setOnClickListener { (activity as? MainActivity)?.openDrawer() }
-        loadExcelButton.setOnClickListener { openFilePicker() }
+        loadExcelButton.setOnClickListener {
+            pickExcel.launch(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+                putExtra(Intent.EXTRA_MIME_TYPES, Excel.MIME_TYPES)
+            })
+        }
         clearButton.setOnClickListener { showClearConfirmDialog() }
-        keyboardButton.setOnClickListener { toggleKeyboard() }
+        keyboardButton.setOnClickListener { scanEditText.toggleKeyboard() }
 
+        scanEditText.lockSoftKeyboard()
         scanEditText.setOnEditorActionListener { _, _, _ ->
             val input = scanEditText.text.toString().trim()
             if (input.isNotEmpty()) {
@@ -83,208 +86,142 @@ class ReceivingFragment : Fragment() {
             true
         }
 
-        scanEditText.showSoftInputOnFocus = false
-        scanEditText.requestFocus()
+        updateStatus()
     }
 
     override fun onResume() {
         super.onResume()
         scanEditText.requestFocus()
-        hideKeyboard()
-        if (receivingItems.isNotEmpty()) updateCellsInfo()
+        scanEditText.hideKeyboard()
     }
 
-    private fun updateCellsInfo() {
-        FirebaseManager.cellsRef.get().addOnSuccessListener { snapshot ->
-            val articleToCells = mutableMapOf<String, String>()
-            snapshot.children.forEach { cellSnapshot ->
-                val cellId = cellSnapshot.key ?: return@forEach
-                cellSnapshot.child("articles").children.forEach { articleSnapshot ->
-                    val article = articleSnapshot.getValue(String::class.java) ?: return@forEach
-                    articleToCells[article] = cellId
-                }
-            }
-            this.articleToCellsCache = articleToCells
-        }
+    override fun onDestroyView() {
+        super.onDestroyView()
+        feedback.release()
     }
 
-    override fun onDestroy() {
-        super.onDestroy()
-        if (::toneGenerator.isInitialized) toneGenerator.release()
-    }
-
-    private fun openFilePicker() {
-        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        }, PICK_EXCEL_FILE)
-    }
-
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == PICK_EXCEL_FILE && resultCode == Activity.RESULT_OK) {
-            data?.data?.let { uri -> loadExcelFile(uri) }
-        }
-    }
+    // ── Імпорт ─────────────────────────────────────────────────────────────
+    // Колонки: 0 штрихкод, 1 кількість
 
     private fun loadExcelFile(uri: Uri) {
-        try {
-            statusTextView.text = "Завантаження файлу..."
-            val inputStream: InputStream? = requireContext().contentResolver.openInputStream(uri)
-            val workbook = WorkbookFactory.create(inputStream)
-            val sheet = workbook.getSheetAt(0)
-            receivingItems.clear()
-            val barcodeQuantityList = mutableListOf<Pair<String, Int>>()
-
-            for (i in 1 until sheet.physicalNumberOfRows) {
-                val row = sheet.getRow(i) ?: continue
-                val barcode = row.getCell(0)?.toString()?.trim() ?: continue
-                val quantityCell = row.getCell(1)
-                val quantity = try {
-                    when (quantityCell?.cellType) {
-                        org.apache.poi.ss.usermodel.CellType.NUMERIC -> quantityCell.numericCellValue.toInt()
-                        org.apache.poi.ss.usermodel.CellType.STRING -> quantityCell.stringCellValue.trim().toIntOrNull() ?: 0
-                        else -> 0
-                    }
-                } catch (e: Exception) { 0 }
-
-                if (barcode.isNotEmpty() && quantity > 0) {
-                    barcodeQuantityList.add(Pair(normalizeBarcode(barcode), quantity))
+        statusTextView.text = "Завантаження файлу..."
+        val ctx = requireContext().applicationContext
+        Bg.io {
+            try {
+                val rows = Excel.readRows(ctx, uri)
+                Bg.ui {
+                    if (view == null) return@ui
+                    // Каталог і база штрихкодів мають бути завантажені, інакше штрихкоди лишаться «як є»
+                    Catalog.whenLoaded { if (view != null) buildItems(rows) }
+                }
+            } catch (e: Exception) {
+                Bg.ui {
+                    if (view == null) return@ui
+                    statusTextView.text = "Помилка завантаження файлу"
+                    requireContext().toast("Помилка: ${e.message}", long = true)
                 }
             }
-            workbook.close(); inputStream?.close()
-            statusTextView.text = "Завантаження артикулів з бази..."
-
-            FirebaseManager.getAllBarcodeMapping { barcodeMapping ->
-                val combinedMapping = getBarcodeMapping() + barcodeMapping
-                for ((barcode, quantity) in barcodeQuantityList) {
-                    val article = combinedMapping[barcode] ?: barcode
-                    val existing = receivingItems.find { it.article.equals(article, ignoreCase = true) }
-                    if (existing != null) {
-                        val index = receivingItems.indexOf(existing)
-                        receivingItems[index] = existing.copy(expected = existing.expected + quantity)
-                    } else {
-                        receivingItems.add(ReceivingItem(article, quantity))
-                    }
-                }
-                activity?.runOnUiThread {
-                    receivingAdapter.notifyDataSetChanged()
-                    updateStatus()
-                    Toast.makeText(requireContext(), "✓ Завантажено артикулів: ${receivingItems.size}", Toast.LENGTH_SHORT).show()
-                }
-            }
-        } catch (e: Exception) {
-            statusTextView.text = "Помилка завантаження файлу"
-            Toast.makeText(requireContext(), "Помилка: ${e.message}", Toast.LENGTH_LONG).show()
         }
     }
 
-    private fun handleScan(input: String) {
-        val normalizedInput = normalizeBarcode(input)
-        val directIndex = findArticleInList(normalizedInput)
-        if (directIndex != -1) { updateArticleCount(directIndex); return }
+    private fun buildItems(rows: List<List<String>>) {
+        items.clear()
+        indexByArticle.clear()
+        for (r in rows) {
+            val barcode = r.at(0)
+            val quantity = r.at(1).toQuantity()
+            if (barcode.isEmpty() || quantity <= 0) continue
 
-        val article = getArticleFromSizeGridDatabase(normalizedInput)
-        if (article != null) {
-            val index = findArticleInList(article)
-            if (index != -1) { updateArticleCount(index); return }
-            val partialIndex = findArticlePartial(article)
-            if (partialIndex != -1) { updateArticleCount(partialIndex); return }
-            playErrorSound()
-            Toast.makeText(requireContext(), "❌ Артикул не в списку: $article", Toast.LENGTH_SHORT).show()
+            val article = Catalog.article(barcode) ?: Text.barcode(barcode)
+            val existing = indexByArticle[article.lowercase()]
+            if (existing != null) {
+                items[existing].expected += quantity
+            } else {
+                indexByArticle[article.lowercase()] = items.size
+                items.add(ReceivingItem(article, quantity))
+            }
+        }
+        adapter.notifyDataSetChanged()
+        updateStatus()
+        requireContext().toast("✓ Завантажено артикулів: ${items.size}")
+    }
+
+    // ── Скан ───────────────────────────────────────────────────────────────
+
+    private fun handleScan(input: String) {
+        val normalized = Text.barcode(input)
+
+        // 1. Скан уже є артикулом зі списку
+        val direct = findInList(normalized)
+        if (direct != -1) {
+            count(direct)
             return
         }
 
-        FirebaseManager.getArticleByBarcode(normalizedInput) { firebaseArticle ->
-            activity?.runOnUiThread {
-                if (firebaseArticle != null) {
-                    val index = findArticleInList(firebaseArticle)
-                    if (index != -1) { updateArticleCount(index); return@runOnUiThread }
-                    val partialIndex = findArticlePartial(firebaseArticle)
-                    if (partialIndex != -1) { updateArticleCount(partialIndex); return@runOnUiThread }
-                    playErrorSound()
-                    Toast.makeText(requireContext(), "❌ Артикул не в списку: $firebaseArticle", Toast.LENGTH_SHORT).show()
-                } else {
-                    playErrorSound()
-                    Toast.makeText(requireContext(), "❌ Не знайдено: $normalizedInput", Toast.LENGTH_SHORT).show()
-                }
+        // 2. Штрихкод → артикул → позиція в списку
+        Catalog.resolveBarcode(normalized) { article ->
+            if (view == null) return@resolveBarcode
+            if (article == null) {
+                feedback.error()
+                requireContext().toast("❌ Не знайдено: $normalized")
+                return@resolveBarcode
+            }
+            val index = findInList(article)
+            if (index != -1) {
+                count(index)
+            } else {
+                feedback.error()
+                requireContext().toast("❌ Артикул не в списку: $article")
             }
         }
     }
 
-    private fun getArticleFromSizeGridDatabase(barcode: String): String? {
-        try {
-            val prefs = requireContext().getSharedPreferences("SizeGridPrefs", Context.MODE_PRIVATE)
-            val jsonString = prefs.getString("excel_data", null) ?: return null
-            val json = org.json.JSONObject(jsonString)
-            val barcodeJson = json.optJSONObject("barcodeToArticle") ?: return null
-            if (barcodeJson.has(barcode)) return barcodeJson.getString(barcode)
-            val barcodeWithZero = "0$barcode"
-            if (barcodeJson.has(barcodeWithZero)) return barcodeJson.getString(barcodeWithZero)
-            if (barcode.startsWith("0")) {
-                val barcodeWithoutZero = barcode.substring(1)
-                if (barcodeJson.has(barcodeWithoutZero)) return barcodeJson.getString(barcodeWithoutZero)
-            }
-        } catch (e: Exception) { e.printStackTrace() }
-        return null
-    }
+    /** Точний збіг через індекс, потім часткові збіги (артикул без суфікса кольору, префікс). */
+    private fun findInList(query: String): Int {
+        indexByArticle[query.lowercase()]?.let { return it }
 
-    private fun getBarcodeMapping(): Map<String, String> {
-        val mapping = mutableMapOf<String, String>()
-        try {
-            val prefs = requireContext().getSharedPreferences("SizeGridPrefs", Context.MODE_PRIVATE)
-            val jsonString = prefs.getString("excel_data", null) ?: return mapping
-            val json = org.json.JSONObject(jsonString)
-            val barcodeJson = json.optJSONObject("barcodeToArticle") ?: return mapping
-            barcodeJson.keys().forEach { key -> mapping[key] = barcodeJson.getString(key) }
-        } catch (e: Exception) { e.printStackTrace() }
-        return mapping
-    }
-
-    private fun findArticleInList(searchArticle: String): Int {
-        var index = receivingItems.indexOfFirst { it.article.equals(searchArticle, ignoreCase = true) }
+        var index = items.indexOfFirst { it.article.contains(query, ignoreCase = true) }
         if (index != -1) return index
-        index = receivingItems.indexOfFirst { it.article.contains(searchArticle, ignoreCase = true) }
+        index = items.indexOfFirst { query.contains(it.article, ignoreCase = true) }
         if (index != -1) return index
-        return receivingItems.indexOfFirst { searchArticle.contains(it.article, ignoreCase = true) }
-    }
 
-    private fun findArticlePartial(searchArticle: String): Int {
-        val normalizedSearch = normalizeArticleForSearch(searchArticle)
-        var index = receivingItems.indexOfFirst {
-            normalizeArticleForSearch(it.article).contains(normalizedSearch, ignoreCase = true) ||
-                    normalizedSearch.contains(normalizeArticleForSearch(it.article), ignoreCase = true)
+        val base = Text.articleBase(query)
+        index = items.indexOfFirst {
+            val itemBase = Text.articleBase(it.article)
+            itemBase.contains(base, ignoreCase = true) || base.contains(itemBase, ignoreCase = true)
         }
         if (index != -1) return index
-        if (searchArticle.length >= 10) {
-            val prefix = searchArticle.take(10)
-            index = receivingItems.indexOfFirst {
+
+        if (query.length >= 10) {
+            val prefix = query.take(10)
+            index = items.indexOfFirst {
                 it.article.startsWith(prefix, ignoreCase = true) ||
-                        normalizeArticleForSearch(it.article).startsWith(prefix, ignoreCase = true)
+                        Text.articleBase(it.article).startsWith(prefix, ignoreCase = true)
             }
         }
         return index
     }
 
-    private fun updateArticleCount(index: Int) {
-        val item = receivingItems[index]
-        val newScanned = item.scanned + 1
-        receivingItems[index] = item.copy(scanned = newScanned)
-        receivingAdapter.notifyDataSetChanged()
+    private fun count(index: Int) {
+        val item = items[index]
+        item.scanned++
+        adapter.notifyDataSetChanged()
         updateStatus()
         itemsListView.smoothScrollToPosition(index)
         when {
-            newScanned > item.expected -> {
-                playErrorSound()
-                Toast.makeText(requireContext(), "⚠️ Перевищення! ${item.article}: $newScanned/${item.expected}", Toast.LENGTH_SHORT).show()
+            item.scanned > item.expected -> {
+                feedback.error()
+                requireContext().toast("⚠️ Перевищення! ${item.article}: ${item.scanned}/${item.expected}")
             }
-            newScanned == item.expected -> playSuccessSound()
-            else -> playBeepSound()
+            item.scanned == item.expected -> feedback.success()
+            else -> feedback.beep()
         }
     }
 
+    // ── Діалоги ────────────────────────────────────────────────────────────
+
     private fun showEditScannedDialog(position: Int) {
-        val item = receivingItems[position]
+        val item = items.getOrNull(position) ?: return
         val input = EditText(requireContext()).apply {
             inputType = android.text.InputType.TYPE_CLASS_NUMBER
             setText(item.scanned.toString())
@@ -294,198 +231,100 @@ class ReceivingFragment : Fragment() {
             .setTitle("Кількість: ${item.article}")
             .setView(input)
             .setPositiveButton("Зберегти") { _, _ ->
-                val newValue = input.text.toString().toIntOrNull()
-                if (newValue != null && newValue >= 0) {
-                    receivingItems[position] = item.copy(scanned = newValue)
-                    receivingAdapter.notifyDataSetChanged()
+                val value = input.text.toString().toIntOrNull()
+                if (value != null && value >= 0) {
+                    item.scanned = value
+                    adapter.notifyDataSetChanged()
                     updateStatus()
                 } else {
-                    Toast.makeText(requireContext(), "Введіть коректне число", Toast.LENGTH_SHORT).show()
+                    requireContext().toast("Введіть коректне число")
                 }
             }
             .setNegativeButton("Скасувати", null)
             .show()
     }
 
-    private fun normalizeBarcode(barcode: String): String {
-        var normalized = barcode
-        if (normalized.endsWith(".0")) normalized = normalized.dropLast(2)
-        if (normalized.startsWith("0") && normalized.length > 1) normalized = normalized.substring(1)
-        return normalized
-    }
-
-    private fun normalizeArticleForSearch(article: String): String {
-        val parts = article.split(".")
-        return if (parts.size > 3 && parts.last().matches(Regex("^[A-Z]{1,3}$")))
-            parts.dropLast(1).joinToString(".") else article
-    }
-
-    private fun updateStatus() {
-        if (receivingItems.isEmpty()) {
-            statusTextView.text = "Завантажте Excel файл з артикулами"
-            return
-        }
-        val totalExpected = receivingItems.sumOf { it.expected }
-        val totalScanned = receivingItems.sumOf { it.scanned }
-        val completed = receivingItems.count { it.scanned >= it.expected }
-        statusTextView.text = "Скан: $totalScanned / $totalExpected | Готово: $completed / ${receivingItems.size}"
-    }
-
     private fun showClearConfirmDialog() {
-        if (receivingItems.isEmpty()) {
-            Toast.makeText(requireContext(), "Список вже порожній", Toast.LENGTH_SHORT).show()
+        if (items.isEmpty()) {
+            requireContext().toast("Список вже порожній")
             return
         }
         AlertDialog.Builder(requireContext())
             .setTitle("⚠️ Очистити список?")
             .setMessage("Ви впевнені, що хочете очистити весь список прийому?\n\nЦю дію не можна скасувати!")
             .setPositiveButton("Так, очистити") { _, _ ->
-                receivingItems.clear()
-                receivingAdapter.notifyDataSetChanged()
+                items.clear()
+                indexByArticle.clear()
+                adapter.notifyDataSetChanged()
                 updateStatus()
-                Toast.makeText(requireContext(), "✓ Список очищено", Toast.LENGTH_SHORT).show()
+                requireContext().toast("✓ Список очищено")
             }
             .setNegativeButton("Скасувати", null)
             .show()
     }
 
     private fun showItemOptionsDialog(position: Int) {
-        val item = receivingItems[position]
-        AlertDialog.Builder(requireContext())
+        val item = items.getOrNull(position) ?: return
+        val ctx = requireContext()
+        val options = arrayOf("📋 Скопіювати артикул", "📦 Знайти комірку", "📐 Розмірна сітка", "🌐 Знайти в інтернеті", "🔄 Скинути лічильник")
+        AlertDialog.Builder(ctx)
             .setTitle(item.article)
-            .setItems(arrayOf("📋 Скопіювати артикул", "📦 Знайти комірку", "📐 Розмірна сітка", "🌐 Знайти в інтернеті", "🔄 Скинути лічильник")) { _, which ->
+            .setItems(options) { _, which ->
                 when (which) {
-                    0 -> copyToClipboard(item.article)
-                    1 -> findCell(item.article)
-                    2 -> openSizeGrid(item.article)
-                    3 -> searchInInternet(item.article)
-                    4 -> resetCounter(position)
+                    0 -> ctx.copyArticle(item.article)
+                    1 -> {
+                        val cell = CellStore.snapshot?.cellsForFuzzy(item.article)?.firstOrNull()
+                        if (cell != null) ctx.openCell(cell, item.article) else ctx.toast("Комірку не знайдено")
+                    }
+                    2 -> ctx.openSizeGrid(Text.articleBase(item.article))
+                    3 -> ctx.searchInInternet(item.article)
+                    4 -> {
+                        item.scanned = 0
+                        adapter.notifyDataSetChanged()
+                        updateStatus()
+                        ctx.toast("✓ Лічильник скинуто")
+                    }
                 }
             }.show()
     }
 
-    private fun copyToClipboard(text: String) {
-        val clipboard = requireContext().getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("article", text))
-        Toast.makeText(requireContext(), "✓ Скопійовано: $text", Toast.LENGTH_SHORT).show()
-    }
-
-    private fun searchInInternet(article: String) {
-        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=${normalizeArticleForSearch(article)}")))
-    }
-
-    private fun findCell(article: String) {
-        var cellId = articleToCellsCache[article]
-        if (cellId == null) {
-            val normalized = normalizeArticleForSearch(article)
-            for ((storedArticle, cell) in articleToCellsCache) {
-                if (storedArticle.contains(normalized, ignoreCase = true) ||
-                    normalizeArticleForSearch(storedArticle).contains(normalized, ignoreCase = true)) {
-                    cellId = cell; break
-                }
-            }
+    private fun updateStatus() {
+        if (items.isEmpty()) {
+            statusTextView.text = "Завантажте Excel файл з артикулами"
+            return
         }
-        if (cellId != null) { openCell(cellId, article); return }
-        FirebaseManager.findCellsWithArticle(article) { cells ->
-            if (cells.isEmpty()) {
-                FirebaseManager.findCellsWithArticle(normalizeArticleForSearch(article)) { cells2 ->
-                    activity?.runOnUiThread {
-                        if (cells2.isEmpty()) Toast.makeText(requireContext(), "Комірку не знайдено", Toast.LENGTH_SHORT).show()
-                        else openCell(cells2.keys.first(), article)
-                    }
-                }
-            } else activity?.runOnUiThread { openCell(cells.keys.first(), article) }
-        }
+        val expected = items.sumOf { it.expected }
+        val scanned = items.sumOf { it.scanned }
+        val completed = items.count { it.scanned >= it.expected }
+        statusTextView.text = "Скан: $scanned / $expected | Готово: $completed / ${items.size}"
     }
 
-    private fun openCell(cellId: String, highlightArticle: String) {
-        val intent = Intent(requireContext(), CellActivity::class.java)
-        intent.putExtra("CELL_ID", cellId)
-        intent.putExtra("HIGHLIGHT_ARTICLE", highlightArticle)
-        startActivity(intent)
-    }
+    // ── Адаптер ────────────────────────────────────────────────────────────
 
-    private fun openSizeGrid(article: String) {
-        val intent = Intent(requireContext(), MainActivity::class.java)
-        intent.putExtra("OPEN_SIZE_GRID", true)
-        intent.putExtra("SEARCH_ARTICLE", normalizeArticleForSearch(article))
-        startActivity(intent)
-    }
+    private inner class ReceivingAdapter(private val context: Context) : BaseAdapter() {
 
-    private fun resetCounter(position: Int) {
-        val item = receivingItems[position]
-        receivingItems[position] = item.copy(scanned = 0)
-        receivingAdapter.notifyDataSetChanged()
-        updateStatus()
-        Toast.makeText(requireContext(), "✓ Лічильник скинуто", Toast.LENGTH_SHORT).show()
-    }
-
-    private fun toggleKeyboard() {
-        val imm = requireContext().getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-        if (scanEditText.showSoftInputOnFocus) {
-            imm.hideSoftInputFromWindow(scanEditText.windowToken, 0)
-            scanEditText.showSoftInputOnFocus = false
-        } else {
-            scanEditText.showSoftInputOnFocus = true
-            scanEditText.requestFocus()
-            imm.showSoftInput(scanEditText, InputMethodManager.SHOW_IMPLICIT)
-        }
-    }
-
-    private fun hideKeyboard() {
-        val imm = requireContext().getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-        imm.hideSoftInputFromWindow(scanEditText.windowToken, 0)
-        scanEditText.showSoftInputOnFocus = false
-    }
-
-    private fun playSuccessSound() { toneGenerator.startTone(ToneGenerator.TONE_PROP_ACK, 150) }
-    private fun playBeepSound() { toneGenerator.startTone(ToneGenerator.TONE_PROP_BEEP, 100) }
-    private fun playErrorSound() {
-        toneGenerator.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 300)
-        vibrator.vibrate(300)
-    }
-
-    inner class ReceivingAdapter(
-        private val context: Context,
-        private val items: List<ReceivingItem>
-    ) : ArrayAdapter<ReceivingItem>(context, R.layout.item_receiving, items) {
+        override fun getCount() = items.size
+        override fun getItem(position: Int) = items[position]
+        override fun getItemId(position: Int) = position.toLong()
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
             val view = convertView ?: LayoutInflater.from(context).inflate(R.layout.item_receiving, parent, false)
             val item = items[position]
 
-            val articleTextView: TextView? = view.findViewById(R.id.articleTextView)
-            val expectedTextView: TextView? = view.findViewById(R.id.expectedTextView)
-            val scannedTextView: TextView? = view.findViewById(R.id.scannedTextView)
+            val scannedText = view.findViewById<TextView>(R.id.scannedTextView)
+            view.findViewById<TextView>(R.id.articleTextView)?.text = item.article
+            view.findViewById<TextView>(R.id.expectedTextView)?.text = item.expected.toString()
+            scannedText?.text = item.scanned.toString()
+            scannedText?.setOnClickListener { showEditScannedDialog(position) }
 
-            articleTextView?.text = item.article
-            expectedTextView?.text = item.expected.toString()
-            scannedTextView?.text = item.scanned.toString()
-
-            // Нажатие на количество отсканированных → диалог редактирования
-            scannedTextView?.setOnClickListener {
-                showEditScannedDialog(position)
+            val (background, textColor) = when {
+                item.scanned > item.expected -> Pair("#FFCDD2", "#D32F2F")
+                item.scanned == item.expected && item.scanned > 0 -> Pair("#C8E6C9", "#388E3C")
+                item.scanned > 0 -> Pair("#FFF9C4", "#F57F17")
+                else -> Pair("#FFFFFF", "#000000")
             }
-
-            when {
-                item.scanned > item.expected -> {
-                    view.setBackgroundColor(Color.parseColor("#FFCDD2"))
-                    scannedTextView?.setTextColor(Color.parseColor("#D32F2F"))
-                }
-                item.scanned == item.expected && item.scanned > 0 -> {
-                    view.setBackgroundColor(Color.parseColor("#C8E6C9"))
-                    scannedTextView?.setTextColor(Color.parseColor("#388E3C"))
-                }
-                item.scanned > 0 -> {
-                    view.setBackgroundColor(Color.parseColor("#FFF9C4"))
-                    scannedTextView?.setTextColor(Color.parseColor("#F57F17"))
-                }
-                else -> {
-                    view.setBackgroundColor(Color.WHITE)
-                    scannedTextView?.setTextColor(Color.parseColor("#000000"))
-                }
-            }
-
+            view.setBackgroundColor(Color.parseColor(background))
+            scannedText?.setTextColor(Color.parseColor(textColor))
             return view
         }
     }

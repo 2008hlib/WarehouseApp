@@ -1,10 +1,9 @@
 package com.example.warehouseapp
 
 import android.app.Activity
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.text.Editable
@@ -12,12 +11,15 @@ import android.text.TextWatcher
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.widget.*
+import android.widget.BaseAdapter
+import android.widget.EditText
+import android.widget.ImageButton
+import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.Fragment
-import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
 
 class InventoryFragment : Fragment() {
 
@@ -30,21 +32,25 @@ class InventoryFragment : Fragment() {
     private lateinit var loadingTextView: TextView
     private lateinit var searchEditText: EditText
 
-    // Повний список (без сортування, порядок з TXT)
-    private val items = mutableListOf<InventoryItem>()
-    // Відфільтрований список для відображення
-    private val filteredItems = mutableListOf<InventoryItem>()
+    /** Повний список у порядку TXT і відфільтрований список для відображення. */
+    private var items: List<InventoryItem> = emptyList()
+    private var filtered: List<InventoryItem> = emptyList()
 
     private lateinit var adapter: InventoryAdapter
 
-    private val PICK_TXT_FILE = 10
-
-    data class InventoryItem(
+    /** isMatched: кількість у TXT збігається із залишком з Excel. */
+    private class InventoryItem(
         val barcode: String,
         val article: String,
         val cellId: String,
-        val isMatched: Boolean = false  // true = кількість у TXT == залишки (підсвітка червоним)
+        val isMatched: Boolean,
+        /** Рядок для пошуку в нижньому регістрі — рахується один раз при завантаженні. */
+        val searchKey: String
     )
+
+    private val pickTxt = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK) result.data?.data?.let { loadTxtFile(it) }
+    }
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View? {
         return inflater.inflate(R.layout.fragment_inventory, container, false)
@@ -62,289 +68,159 @@ class InventoryFragment : Fragment() {
         loadingTextView = view.findViewById(R.id.loadingTextView)
         searchEditText = view.findViewById(R.id.searchEditText)
 
-        adapter = InventoryAdapter(requireContext(), filteredItems)
+        adapter = InventoryAdapter(requireContext())
         inventoryListView.adapter = adapter
 
         menuButton.setOnClickListener { (activity as? MainActivity)?.openDrawer() }
-        loadTxtButton.setOnClickListener { openFilePicker() }
+        loadTxtButton.setOnClickListener {
+            pickTxt.launch(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+                putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/plain", "application/octet-stream"))
+            })
+        }
 
-        // Пошук — фільтрує по штрих-коду, артикулу або ячейці
+        // Пошук по штрихкоду, артикулу або комірці
         searchEditText.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
-            override fun afterTextChanged(s: Editable?) {
-                applyFilter(s?.toString() ?: "")
-            }
+            override fun afterTextChanged(s: Editable?) = applyFilter(s?.toString().orEmpty())
         })
 
         inventoryListView.setOnItemClickListener { _, _, position, _ ->
-            val item = filteredItems[position]
-            if (item.cellId.isNotEmpty()) openCell(item.cellId, item.article)
+            val item = filtered.getOrNull(position) ?: return@setOnItemClickListener
+            if (item.cellId.isNotEmpty()) requireContext().openCell(item.cellId, item.article)
         }
-
         inventoryListView.setOnItemLongClickListener { _, _, position, _ ->
-            showArticleOptionsDialog(filteredItems[position])
+            filtered.getOrNull(position)?.let { showArticleOptionsDialog(it) }
             true
         }
     }
 
     private fun applyFilter(query: String) {
-        filteredItems.clear()
-        if (query.isBlank()) {
-            filteredItems.addAll(items)
-        } else {
-            val q = query.trim().lowercase()
-            filteredItems.addAll(items.filter { item ->
-                item.barcode.lowercase().contains(q) ||
-                        item.article.lowercase().contains(q) ||
-                        item.cellId.lowercase().contains(q)
-            })
-        }
+        val q = query.trim().lowercase()
+        filtered = if (q.isEmpty()) items else items.filter { it.searchKey.contains(q) }
         adapter.notifyDataSetChanged()
-
-        // Прокрутка до першого результату
-        if (filteredItems.isNotEmpty()) {
-            inventoryListView.smoothScrollToPosition(0)
-        }
+        if (filtered.isNotEmpty()) inventoryListView.smoothScrollToPosition(0)
     }
 
-    private fun openFilePicker() {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "*/*"
-            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/plain", "application/octet-stream"))
-        }
-        startActivityForResult(intent, PICK_TXT_FILE)
-    }
-
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == PICK_TXT_FILE && resultCode == Activity.RESULT_OK) {
-            data?.data?.let { uri -> loadTxtFile(uri) }
-        }
-    }
+    // ── Завантаження TXT ───────────────────────────────────────────────────
 
     private fun loadTxtFile(uri: Uri) {
-        showLoading("Читання файлу...")
+        loadingTextView.text = "Читання файлу..."
+        loadingOverlay.visibility = View.VISIBLE
 
-        Thread {
+        val ctx = requireContext().applicationContext
+        Bg.io {
             try {
-                // Читаємо всі штрих-коди з TXT (один на рядок), порядок зберігається
-                val barcodes = mutableListOf<String>()
-                val inputStream = requireContext().contentResolver.openInputStream(uri)
-                BufferedReader(InputStreamReader(inputStream)).use { reader ->
-                    reader.lines().forEach { line ->
+                val barcodes = ArrayList<String>()
+                val stream = ctx.contentResolver.openInputStream(uri)
+                    ?: throw IllegalStateException("Не вдалося відкрити файл")
+                stream.bufferedReader().use { reader ->
+                    reader.forEachLine { line ->
                         val trimmed = line.trim()
                         if (trimmed.isNotEmpty()) barcodes.add(trimmed)
                     }
                 }
-
-                activity?.runOnUiThread { loadingTextView.text = "Пошук артикулів..." }
-
-                // Локальна база з SharedPreferences (Excel): штрих-код → артикул
-                val localDb = loadLocalDatabase()
-
-                // Залишки з Excel: штрих-код → кількість
-                val stockQuantities = loadStockQuantities()
-
-                // Підраховуємо скільки разів кожен штрих-код зустрічається у TXT
-                val txtBarcodeCounts = mutableMapOf<String, Int>()
-                for (barcode in barcodes) {
-                    val normalized = normalizeBarcode(barcode)
-                    txtBarcodeCounts[normalized] = (txtBarcodeCounts[normalized] ?: 0) + 1
-                }
-
-                activity?.runOnUiThread { loadingTextView.text = "Завантаження ячейок..." }
-
-                // Завантажуємо всі ячейки з Firebase одним запитом
-                FirebaseManager.cellsRef.get().addOnSuccessListener { snapshot ->
-                    val articleToCell = mutableMapOf<String, String>()
-
-                    snapshot.children.forEach { cellSnapshot ->
-                        val cellId = cellSnapshot.key ?: return@forEach
-                        cellSnapshot.child("articles").children.forEach { articleSnapshot ->
-                            val article = articleSnapshot.getValue(String::class.java) ?: return@forEach
-                            if (!articleToCell.containsKey(article)) {
-                                articleToCell[article] = cellId
-                            }
-                        }
-                    }
-
-                    // Будуємо список у тому самому порядку що й TXT (без сортування)
-                    val result = mutableListOf<InventoryItem>()
-                    for (barcode in barcodes) {
-                        val normalized = normalizeBarcode(barcode)
-                        val article: String = localDb[normalized]
-                            ?: localDb["0$normalized"]
-                            ?: (if (normalized.startsWith("0")) localDb[normalized.substring(1)] else null)
-                            ?: ""
-                        val cell = if (article.isNotEmpty()) articleToCell[article] ?: "" else ""
-
-                        // Перевірка збігу: кількість у TXT == залишки в Excel
-                        val txtCount = txtBarcodeCounts[normalized] ?: 0
-                        val stockCount = stockQuantities[normalized]
-                            ?: stockQuantities["0$normalized"]
-                            ?: (if (normalized.startsWith("0")) stockQuantities[normalized.substring(1)] else null)
-                            ?: 0
-                        val isMatched = stockCount > 0 && txtCount == stockCount
-
-                        result.add(InventoryItem(barcode, article, cell, isMatched))
-                    }
-
-                    activity?.runOnUiThread {
-                        items.clear()
-                        items.addAll(result)
-                        // Застосовуємо поточний фільтр пошуку
-                        applyFilter(searchEditText.text?.toString() ?: "")
-                        headerRow.visibility = View.VISIBLE
-                        val found = result.count { it.article.isNotEmpty() }
-                        val matched = result.count { it.isMatched }
-                        statusTextView.text = "Рядків: ${result.size} | Знайдено: $found | Збіг: $matched"
-                        hideLoading()
-                    }
-                }.addOnFailureListener {
-                    activity?.runOnUiThread {
-                        hideLoading()
-                        Toast.makeText(requireContext(), "Помилка Firebase: ${it.message}", Toast.LENGTH_LONG).show()
+                Bg.ui {
+                    if (view == null) return@ui
+                    loadingTextView.text = "Пошук артикулів..."
+                    // Комірки й каталог вже в пам'яті; чекаємо лише якщо вони ще вантажаться
+                    Catalog.whenLoaded {
+                        CellStore.whenReady { if (view != null) buildItems(barcodes) }
                     }
                 }
-
             } catch (e: Exception) {
-                activity?.runOnUiThread {
-                    hideLoading()
-                    Toast.makeText(requireContext(), "Помилка: ${e.message}", Toast.LENGTH_LONG).show()
+                Bg.ui {
+                    if (view == null) return@ui
+                    loadingOverlay.visibility = View.GONE
+                    requireContext().toast("Помилка: ${e.message}", long = true)
                 }
             }
-        }.start()
+        }
     }
 
-    private fun normalizeBarcode(barcode: String): String {
-        var b = barcode
-        if (b.endsWith(".0")) b = b.dropLast(2)
-        if (b.startsWith("0") && b.length > 1) b = b.substring(1)
-        return b
-    }
+    private fun buildItems(barcodes: List<String>) {
+        val snap = CellStore.snapshot ?: return
 
-    // Штрих-код → артикул з локальної бази Excel
-    private fun loadLocalDatabase(): Map<String, String> {
-        return try {
-            val prefs = requireContext().getSharedPreferences("SizeGridPrefs", Context.MODE_PRIVATE)
-            val jsonString = prefs.getString("excel_data", null) ?: return emptyMap()
-            val json = JSONObject(jsonString)
-            val barcodeJson = json.optJSONObject("barcodeToArticle") ?: return emptyMap()
-            val map = mutableMapOf<String, String>()
-            barcodeJson.keys().forEach { key -> map[key] = barcodeJson.getString(key) }
-            map
-        } catch (e: Exception) { emptyMap() }
-    }
+        // Скільки разів кожен штрихкод зустрічається у TXT
+        val txtCounts = HashMap<String, Int>()
+        for (raw in barcodes) {
+            val b = Text.barcode(raw)
+            txtCounts[b] = (txtCounts[b] ?: 0) + 1
+        }
 
-    // Штрих-код → залишки (кількість) з Excel
-    // Очікує що в excel_data є об'єкт "barcodeToStock": { "barcode": кількість }
-    private fun loadStockQuantities(): Map<String, Int> {
-        return try {
-            val prefs = requireContext().getSharedPreferences("SizeGridPrefs", Context.MODE_PRIVATE)
-            val jsonString = prefs.getString("excel_data", null) ?: return emptyMap()
-            val json = JSONObject(jsonString)
-            val stockJson = json.optJSONObject("barcodeToStock") ?: return emptyMap()
-            val map = mutableMapOf<String, Int>()
-            stockJson.keys().forEach { key ->
-                map[key] = stockJson.optInt(key, 0)
+        // Артикул шукається в індексі один раз, навіть якщо штрихкод повторюється
+        val cellByArticle = HashMap<String, String>()
+        val result = ArrayList<InventoryItem>(barcodes.size)
+        for (raw in barcodes) {
+            val normalized = Text.barcode(raw)
+            val article = Catalog.article(normalized).orEmpty()
+            val cell = if (article.isEmpty()) "" else cellByArticle.getOrPut(article) {
+                snap.cellsFor(article).firstOrNull().orEmpty()
             }
-            map
-        } catch (e: Exception) { emptyMap() }
+            val stock = Catalog.stock(normalized)
+            val matched = stock > 0 && txtCounts[normalized] == stock
+            result.add(
+                InventoryItem(raw, article, cell, matched, "$raw\n$article\n$cell".lowercase())
+            )
+        }
+
+        items = result
+        headerRow.visibility = View.VISIBLE
+        statusTextView.text =
+            "Рядків: ${result.size} | Знайдено: ${result.count { it.article.isNotEmpty() }} | Збіг: ${result.count { it.isMatched }}"
+        loadingOverlay.visibility = View.GONE
+        applyFilter(searchEditText.text?.toString().orEmpty())
     }
 
     private fun showArticleOptionsDialog(item: InventoryItem) {
+        val ctx = requireContext()
         if (item.article.isEmpty()) {
-            Toast.makeText(requireContext(), "Артикул не знайдено для цього штрих-коду", Toast.LENGTH_SHORT).show()
+            ctx.toast("Артикул не знайдено для цього штрих-коду")
             return
         }
-        val options = arrayOf(
-            "📋 Скопіювати артикул",
-            "📐 Розмірна сітка",
-            "🌐 Знайти в інтернеті"
-        )
-        AlertDialog.Builder(requireContext())
+        AlertDialog.Builder(ctx)
             .setTitle(item.article)
-            .setItems(options) { _, which ->
+            .setItems(arrayOf("📋 Скопіювати артикул", "📐 Розмірна сітка", "🌐 Знайти в інтернеті")) { _, which ->
                 when (which) {
-                    0 -> copyToClipboard(item.article)
-                    1 -> openSizeGrid(item.article)
-                    2 -> searchInInternet(item.article)
+                    0 -> ctx.copyArticle(item.article)
+                    1 -> ctx.openSizeGrid(item.article)
+                    2 -> ctx.searchInInternet(item.article)
                 }
             }.show()
     }
 
-    private fun copyToClipboard(text: String) {
-        val clipboard = requireContext().getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText("article", text))
-        Toast.makeText(requireContext(), "✓ Скопійовано: $text", Toast.LENGTH_SHORT).show()
-    }
+    // ── Адаптер ────────────────────────────────────────────────────────────
 
-    private fun openSizeGrid(article: String) {
-        val intent = Intent(requireContext(), MainActivity::class.java)
-        intent.putExtra("OPEN_SIZE_GRID", true)
-        intent.putExtra("SEARCH_ARTICLE", article)
-        startActivity(intent)
-    }
+    private inner class InventoryAdapter(private val context: Context) : BaseAdapter() {
 
-    private fun searchInInternet(article: String) {
-        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=$article")))
-    }
-
-    private fun openCell(cellId: String, highlightArticle: String) {
-        val intent = Intent(requireContext(), CellActivity::class.java)
-        intent.putExtra("CELL_ID", cellId)
-        intent.putExtra("HIGHLIGHT_ARTICLE", highlightArticle)
-        startActivity(intent)
-    }
-
-    private fun showLoading(message: String) {
-        loadingTextView.text = message
-        loadingOverlay.visibility = View.VISIBLE
-    }
-
-    private fun hideLoading() {
-        loadingOverlay.visibility = View.GONE
-    }
-
-    inner class InventoryAdapter(
-        private val context: Context,
-        private val data: List<InventoryItem>
-    ) : ArrayAdapter<InventoryItem>(context, R.layout.item_inventory, data) {
+        override fun getCount() = filtered.size
+        override fun getItem(position: Int) = filtered[position]
+        override fun getItemId(position: Int) = position.toLong()
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
             val view = convertView ?: LayoutInflater.from(context).inflate(R.layout.item_inventory, parent, false)
-            val item = data[position]
+            val item = filtered[position]
 
             view.findViewById<TextView>(R.id.barcodeTextView).text = item.barcode
             view.findViewById<TextView>(R.id.articleTextView).apply {
-                text = if (item.article.isNotEmpty()) item.article else "—"
-                setTextColor(if (item.article.isNotEmpty())
-                    android.graphics.Color.parseColor("#1565C0")
-                else
-                    android.graphics.Color.parseColor("#E53935"))
+                text = item.article.ifEmpty { "—" }
+                setTextColor(Color.parseColor(if (item.article.isNotEmpty()) "#1565C0" else "#E53935"))
             }
             view.findViewById<TextView>(R.id.cellTextView).apply {
                 text = item.cellId.ifEmpty { "—" }
-                setTextColor(if (item.cellId.isNotEmpty())
-                    android.graphics.Color.parseColor("#388E3C")
-                else
-                    android.graphics.Color.GRAY)
+                setTextColor(if (item.cellId.isNotEmpty()) Color.parseColor("#388E3C") else Color.GRAY)
             }
 
-            // Підсвітка:
-            // - червоний фон = збіг по кількості (txtCount == stockCount)
-            // - рожевий фон  = артикул не знайдений
-            // - білий        = норма
+            // Червоний фон — збіг залишків, рожевий — артикул не знайдено
             view.setBackgroundColor(
                 when {
-                    item.isMatched -> android.graphics.Color.parseColor("#FFCDD2")  // червоний (збіг залишків)
-                    item.article.isEmpty() -> android.graphics.Color.parseColor("#FFEBEE")  // рожевий (не знайдено)
-                    else -> android.graphics.Color.WHITE
+                    item.isMatched -> Color.parseColor("#FFCDD2")
+                    item.article.isEmpty() -> Color.parseColor("#FFEBEE")
+                    else -> Color.WHITE
                 }
             )
-
             return view
         }
     }
