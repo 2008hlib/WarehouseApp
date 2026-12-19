@@ -133,14 +133,22 @@ class ReceivingFragment : Fragment() {
         indexByArticle.clear()
         ReceivingStore.barcodes.clear()
 
+        var noQuantity = 0
+        var noArticle = 0
         for (r in rows) {
             val barcode = Text.barcode(r.at(0))
             val quantity = r.at(2).toQuantity()
-            if (quantity <= 0) continue
+            if (quantity <= 0) {
+                noQuantity++
+                continue
+            }
 
             // Артикул з файлу; якщо порожній — пробуємо знайти за штрихкодом у загальному каталозі
             val article = Text.cleanArticle(r.at(1)).ifEmpty { if (barcode.isEmpty()) "" else Catalog.article(barcode).orEmpty() }
-            if (article.isEmpty()) continue
+            if (article.isEmpty()) {
+                noArticle++
+                continue
+            }
 
             val key = article.lowercase()
             val existing = indexByArticle[key]
@@ -158,7 +166,28 @@ class ReceivingFragment : Fragment() {
         ReceivingStore.save(requireContext())
         adapter.notifyDataSetChanged()
         updateStatus()
-        requireContext().toast("✓ Завантажено артикулів: ${items.size}")
+
+        if (items.isEmpty()) {
+            showEmptyImportDialog(rows, noQuantity, noArticle)
+        } else {
+            requireContext().toast("✓ Завантажено артикулів: ${items.size}")
+        }
+    }
+
+    /** Якщо жодного рядка не прочитано — показуємо, що саме не так з файлом. */
+    private fun showEmptyImportDialog(rows: List<List<String>>, noQuantity: Int, noArticle: Int) {
+        val first = rows.firstOrNull()?.joinToString("  |  ") { it.ifEmpty { "(порожньо)" } } ?: "(рядків немає)"
+        AlertDialog.Builder(requireContext())
+            .setTitle("Не вдалося прочитати файл")
+            .setMessage(
+                "Очікувані колонки: штрих-код | артикул | кількість (перший рядок — заголовок).\n\n" +
+                        "Рядків даних: ${rows.size}\n" +
+                        "Без кількості: $noQuantity\n" +
+                        "Без артикула: $noArticle\n\n" +
+                        "Перший рядок даних:\n$first"
+            )
+            .setPositiveButton("OK", null)
+            .show()
     }
 
     // ── Скан ───────────────────────────────────────────────────────────────

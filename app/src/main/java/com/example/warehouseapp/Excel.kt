@@ -3,7 +3,10 @@ package com.example.warehouseapp
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import org.apache.poi.ss.usermodel.Cell
+import org.apache.poi.ss.usermodel.CellType
 import org.apache.poi.ss.usermodel.WorkbookFactory
+import java.math.BigDecimal
 
 /** Читання Excel-файлів. Усі методи блокуючі — викликати лише з фонового потоку. */
 object Excel {
@@ -30,7 +33,7 @@ object Excel {
                     val cellCount = row.lastCellNum.toInt()
                     val cells = ArrayList<String>(if (cellCount > 0) cellCount else 0)
                     for (c in 0 until cellCount) {
-                        val text = row.getCell(c)?.toString() ?: ""
+                        val text = cellText(row.getCell(c))
                         cells.add(text.trim().replace('\t', ' ').replace('\n', ' ').replace('\r', ' '))
                     }
                     rows.add(cells)
@@ -38,6 +41,29 @@ object Excel {
             }
         }
         return rows
+    }
+
+    /**
+     * Текст комірки. На відміну від Cell.toString(), коректно читає формули (береться останнє
+     * обчислене значення) і не перетворює довгі числа, як-от штрихкоди, на "4.82E12".
+     */
+    private fun cellText(cell: Cell?): String {
+        if (cell == null) return ""
+        var type = cell.cellType
+        if (type == CellType.FORMULA) type = cell.cachedFormulaResultType
+        return when (type) {
+            CellType.NUMERIC -> {
+                val v = cell.numericCellValue
+                if (v == Math.floor(v) && Math.abs(v) >= 1e7 && Math.abs(v) < 1e15) {
+                    BigDecimal(v).toPlainString() + ".0"
+                } else if (cell.cellType == CellType.FORMULA) {
+                    if (v == Math.floor(v)) v.toLong().toString() + ".0" else v.toString()
+                } else cell.toString()
+            }
+            CellType.STRING -> cell.stringCellValue
+            CellType.BOOLEAN -> cell.booleanCellValue.toString()
+            else -> if (cell.cellType == CellType.FORMULA) "" else cell.toString()
+        }
     }
 
     fun fileName(context: Context, uri: Uri): String {
@@ -54,5 +80,11 @@ object Excel {
 
 fun List<String>.at(index: Int): String = getOrElse(index) { "" }
 
-/** "5", "5.0" → 5; все інше → 0. */
-fun String.toQuantity(): Int = toDoubleOrNull()?.toInt() ?: 0
+private val LEADING_NUMBER = Regex("^\\d+(\\.\\d+)?")
+
+/** "5", "5.0", "5,0", "5 шт" → 5; все інше → 0. */
+fun String.toQuantity(): Int {
+    val t = trim().replace(',', '.').replace(" ", "").replace("\u00A0", "")
+    t.toDoubleOrNull()?.let { return it.toInt() }
+    return LEADING_NUMBER.find(t)?.value?.toDoubleOrNull()?.toInt() ?: 0
+}
