@@ -28,14 +28,13 @@ class ReceivingFragment : Fragment() {
     private lateinit var statusTextView: TextView
     private lateinit var itemsListView: ListView
 
-    private val items = mutableListOf<ReceivingItem>()
+    // Список зберігається в ReceivingStore: не губиться при зміні вкладки чи перезапуску
+    private val items get() = ReceivingStore.items
     private lateinit var adapter: ReceivingAdapter
     private lateinit var feedback: Feedback
 
     /** Артикул у нижньому регістрі → позиція в списку. Точний збіг без обходу списку. */
     private val indexByArticle = HashMap<String, Int>()
-
-    private class ReceivingItem(val article: String, var expected: Int, var scanned: Int = 0)
 
     private val pickExcel = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) result.data?.data?.let { loadExcelFile(it) }
@@ -57,6 +56,9 @@ class ReceivingFragment : Fragment() {
         itemsListView = view.findViewById(R.id.itemsListView)
 
         feedback = Feedback(requireContext())
+        ReceivingStore.load(requireContext())
+        indexByArticle.clear()
+        items.forEachIndexed { i, item -> indexByArticle[item.article.lowercase()] = i }
         adapter = ReceivingAdapter(requireContext())
         itemsListView.adapter = adapter
 
@@ -93,6 +95,11 @@ class ReceivingFragment : Fragment() {
         super.onResume()
         scanEditText.requestFocus()
         scanEditText.hideKeyboard()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        ReceivingStore.save(requireContext())
     }
 
     override fun onDestroyView() {
@@ -138,9 +145,10 @@ class ReceivingFragment : Fragment() {
                 items[existing].expected += quantity
             } else {
                 indexByArticle[article.lowercase()] = items.size
-                items.add(ReceivingItem(article, quantity))
+                items.add(ReceivingStore.Item(article, quantity))
             }
         }
+        ReceivingStore.save(requireContext())
         adapter.notifyDataSetChanged()
         updateStatus()
         requireContext().toast("✓ Завантажено артикулів: ${items.size}")
@@ -205,6 +213,7 @@ class ReceivingFragment : Fragment() {
     private fun count(index: Int) {
         val item = items[index]
         item.scanned++
+        ReceivingStore.save(requireContext())
         adapter.notifyDataSetChanged()
         updateStatus()
         itemsListView.smoothScrollToPosition(index)
@@ -234,6 +243,7 @@ class ReceivingFragment : Fragment() {
                 val value = input.text.toString().toIntOrNull()
                 if (value != null && value >= 0) {
                     item.scanned = value
+                    ReceivingStore.save(requireContext())
                     adapter.notifyDataSetChanged()
                     updateStatus()
                 } else {
@@ -255,6 +265,7 @@ class ReceivingFragment : Fragment() {
             .setPositiveButton("Так, очистити") { _, _ ->
                 items.clear()
                 indexByArticle.clear()
+                ReceivingStore.save(requireContext())
                 adapter.notifyDataSetChanged()
                 updateStatus()
                 requireContext().toast("✓ Список очищено")
@@ -280,6 +291,7 @@ class ReceivingFragment : Fragment() {
                     3 -> ctx.searchInInternet(item.article)
                     4 -> {
                         item.scanned = 0
+                        ReceivingStore.save(requireContext())
                         adapter.notifyDataSetChanged()
                         updateStatus()
                         ctx.toast("✓ Лічильник скинуто")

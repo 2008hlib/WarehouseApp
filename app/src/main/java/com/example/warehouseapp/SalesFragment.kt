@@ -28,6 +28,7 @@ class SalesFragment : Fragment() {
     private lateinit var menuButton: ImageButton
     private lateinit var loadExcelButton: ImageButton
     private lateinit var toggleViewButton: ImageButton
+    private lateinit var clearButton: ImageButton
     private lateinit var statusTextView: TextView
     private lateinit var resultsListView: ListView
     private lateinit var loadingOverlay: LinearLayout
@@ -46,17 +47,17 @@ class SalesFragment : Fragment() {
     private lateinit var prevArticleButton: Button
     private lateinit var nextArticleButton: Button
 
-    /** Рядок продажу. Відмітка зберігається в самому рядку, тому не «з'їжджає» при видаленні. */
-    private class Sale(val article: String, val size: String, val cellId: String, val count: Int) {
-        var checked = false
-    }
-
-    private val sales = mutableListOf<Sale>()
+    // Список, відмітки й позиція зберігаються в SalesStore: не губляться при зміні вкладки чи перезапуску
+    private val sales get() = SalesStore.sales
     private lateinit var adapter: SalesAdapter
 
     private val cardArticles = mutableListOf<String>()
-    private var cardIndex = 0
-    private var isCardMode = false
+    private var cardIndex: Int
+        get() = SalesStore.cardIndex
+        set(value) { SalesStore.cardIndex = value }
+    private var isCardMode: Boolean
+        get() = SalesStore.cardMode
+        set(value) { SalesStore.cardMode = value }
 
     private val pickExcel = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) result.data?.data?.let { loadExcelFile(it) }
@@ -72,6 +73,7 @@ class SalesFragment : Fragment() {
         menuButton = view.findViewById(R.id.menuButton)
         loadExcelButton = view.findViewById(R.id.loadExcelButton)
         toggleViewButton = view.findViewById(R.id.toggleViewButton)
+        clearButton = view.findViewById(R.id.clearButton)
         statusTextView = view.findViewById(R.id.statusTextView)
         resultsListView = view.findViewById(R.id.resultsListView)
         loadingOverlay = view.findViewById(R.id.loadingOverlay)
@@ -90,6 +92,7 @@ class SalesFragment : Fragment() {
         prevArticleButton = view.findViewById(R.id.prevArticleButton)
         nextArticleButton = view.findViewById(R.id.nextArticleButton)
 
+        SalesStore.load(requireContext())
         adapter = SalesAdapter(requireContext())
         resultsListView.adapter = adapter
 
@@ -102,6 +105,8 @@ class SalesFragment : Fragment() {
             })
         }
 
+        clearButton.setOnClickListener { showClearConfirmDialog() }
+
         toggleViewButton.setOnClickListener {
             if (sales.isEmpty()) {
                 requireContext().toast("Спочатку завантажте файл")
@@ -112,6 +117,7 @@ class SalesFragment : Fragment() {
             sales.forEach { it.checked = isChecked }
             updateStatus()
             adapter.notifyDataSetChanged()
+            SalesStore.save(requireContext())
         }
 
         resultsListView.setOnItemClickListener { _, _, position, _ -> showEditDialog(position) }
@@ -127,9 +133,58 @@ class SalesFragment : Fragment() {
             true
         }
 
-        prevArticleButton.setOnClickListener { if (cardIndex > 0) showCardAt(--cardIndex) }
-        nextArticleButton.setOnClickListener { if (cardIndex < cardArticles.size - 1) showCardAt(++cardIndex) }
+        // «Назад» з першого артикула веде на останній — так список проходять з кінця
+        prevArticleButton.setOnClickListener { step(-1) }
+        nextArticleButton.setOnClickListener { step(1) }
         doneButton.setOnClickListener { markCurrentDone() }
+
+        // Після зміни вкладки повертаємось у те саме місце, де зупинились
+        if (sales.isNotEmpty()) {
+            updateStatus()
+            if (isCardMode) {
+                switchToCardMode()
+                // Каталог міг ще вантажитись при холодному старті — оновимо розміри, коли він буде готовий
+                Catalog.whenLoaded { if (view != null && isCardMode) showCardAt(cardIndex) }
+            } else switchToListMode()
+        } else {
+            isCardMode = false
+            updateStatus()
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        SalesStore.save(requireContext())
+    }
+
+    /** Крок по колу. Запам'ятовує напрямок, щоб «Знайдено» йшло в той самий бік. */
+    private fun step(direction: Int) {
+        val n = cardArticles.size
+        if (n == 0) return
+        SalesStore.direction = direction
+        cardIndex = ((cardIndex + direction) % n + n) % n
+        SalesStore.save(requireContext())
+        showCardAt(cardIndex)
+    }
+
+    private fun showClearConfirmDialog() {
+        if (sales.isEmpty()) {
+            requireContext().toast("Список вже порожній")
+            return
+        }
+        AlertDialog.Builder(requireContext())
+            .setTitle("⚠️ Очистити список?")
+            .setMessage("Список продажів і всі відмітки буде видалено.\n\nЦю дію не можна скасувати!")
+            .setPositiveButton("Так, очистити") { _, _ ->
+                SalesStore.clear(requireContext())
+                cardArticles.clear()
+                selectAllCheckBox.isChecked = false
+                switchToListMode()
+                adapter.notifyDataSetChanged()
+                requireContext().toast("✓ Список очищено")
+            }
+            .setNegativeButton("Скасувати", null)
+            .show()
     }
 
     // ── Режими ─────────────────────────────────────────────────────────────
@@ -142,12 +197,15 @@ class SalesFragment : Fragment() {
         adapter.notifyDataSetChanged()
         updateStatus()
 
-        // Наступний невиконаний уперед, інакше назад
-        val next = (cardIndex + 1 until cardArticles.size).firstOrNull { !isArticleDone(cardArticles[it]) }
-            ?: (cardIndex - 1 downTo 0).firstOrNull { !isArticleDone(cardArticles[it]) }
+        // Наступний невиконаний у напрямку руху (по колу): один сканер іде з початку, інший з кінця
+        val n = cardArticles.size
+        val dir = SalesStore.direction
+        val next = (1 until n).map { ((cardIndex + dir * it) % n + n) % n }
+            .firstOrNull { !isArticleDone(cardArticles[it]) }
 
         if (next != null) {
             cardIndex = next
+            SalesStore.save(requireContext())
             showCardAt(cardIndex)
         } else {
             requireContext().toast("✓ Всі артикули переглянуто!", long = true)
@@ -159,7 +217,9 @@ class SalesFragment : Fragment() {
         isCardMode = true
         cardArticles.clear()
         cardArticles.addAll(sales.map { it.article }.distinct())
-        cardIndex = cardArticles.indexOfFirst { !isArticleDone(it) }.coerceAtLeast(0)
+        // Продовжуємо з останньої позиції; якщо її немає (новий файл) — перший невиконаний
+        cardIndex = if (cardIndex in cardArticles.indices) cardIndex
+        else cardArticles.indexOfFirst { !isArticleDone(it) }.coerceAtLeast(0)
 
         listModeContainer.visibility = View.GONE
         cardModeContainer.visibility = View.VISIBLE
@@ -169,6 +229,7 @@ class SalesFragment : Fragment() {
 
     private fun switchToListMode() {
         isCardMode = false
+        SalesStore.save(requireContext())
         listModeContainer.visibility = View.VISIBLE
         cardModeContainer.visibility = View.GONE
         toggleViewButton.setImageResource(android.R.drawable.ic_menu_slideshow)
@@ -277,13 +338,16 @@ class SalesFragment : Fragment() {
         // Кожен артикул шукається в індексі один раз, навіть якщо у нього кілька розмірів
         val cellByArticle = HashMap<String, String?>()
         sales.clear()
+        SalesStore.cardIndex = 0
+        SalesStore.direction = 1
         for ((key, count) in grouped) {
             val (article, size) = key
             val cell = cellByArticle.getOrPut(article) { snap.cellsForFuzzy(article).firstOrNull() }
             // Артикули без знайденої комірки не показуємо
-            if (cell != null) sales.add(Sale(article, size, cell, count))
+            if (cell != null) sales.add(SalesStore.Sale(article, size, cell, count))
         }
         sales.sortBy { Text.routeKey(it.cellId) }
+        SalesStore.save(requireContext())
 
         hideLoading()
         updateStatus()
@@ -301,6 +365,7 @@ class SalesFragment : Fragment() {
                     0 -> requireContext().openCell(sale.cellId, sale.article)
                     1 -> {
                         sales.remove(sale)
+                        SalesStore.save(requireContext())
                         updateStatus()
                         adapter.notifyDataSetChanged()
                         requireContext().toast("✓ Видалено")
@@ -375,6 +440,7 @@ class SalesFragment : Fragment() {
                 isChecked = sale.checked
                 setOnCheckedChangeListener { _, isChecked ->
                     sale.checked = isChecked
+                    SalesStore.save(context)
                     updateStatus()
                     view.setBackgroundColor(rowColor(sale))
                     val all = sales.all { it.checked }
@@ -384,6 +450,7 @@ class SalesFragment : Fragment() {
                         selectAllCheckBox.isChecked = all
                         selectAllCheckBox.setOnCheckedChangeListener { _, checked ->
                             sales.forEach { it.checked = checked }
+                            SalesStore.save(context)
                             updateStatus()
                             notifyDataSetChanged()
                         }
@@ -395,6 +462,6 @@ class SalesFragment : Fragment() {
             return view
         }
 
-        private fun rowColor(sale: Sale) = Color.parseColor(if (sale.checked) "#C8E6C9" else "#E8F5E9")
+        private fun rowColor(sale: SalesStore.Sale) = Color.parseColor(if (sale.checked) "#C8E6C9" else "#E8F5E9")
     }
 }

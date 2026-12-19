@@ -39,6 +39,16 @@
                 android:layout_marginStart="8dp" />
 
             <ImageButton
+                android:id="@+id/clearButton"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:src="@android:drawable/ic_menu_delete"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Очистити список"
+                android:padding="8dp"
+                android:scaleType="fitCenter" />
+
+            <ImageButton
                 android:id="@+id/toggleViewButton"
                 android:layout_width="48dp"
                 android:layout_height="48dp"

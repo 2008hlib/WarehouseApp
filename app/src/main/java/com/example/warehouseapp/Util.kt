@@ -9,6 +9,7 @@ import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.view.inputmethod.InputMethodManager
@@ -149,25 +150,55 @@ fun EditText.toggleKeyboard() {
 
 // ── Звук і вібрація ────────────────────────────────────────────────────────
 
+/**
+ * Звук і вібрація додатка.
+ *
+ * Сигнали ставляться в чергу: кожен починається після попереднього, з невеликою паузою,
+ * тому вони не змішуються. Перший сигнал стартує із затримкою [LEAD_MS], щоб не накладатися
+ * на власний писк сканера, який лунає в момент зчитування штрихкоду.
+ */
 class Feedback(context: Context) {
+
+    companion object {
+        /** Пауза між зчитуванням штрихкоду і першим сигналом додатка. */
+        const val LEAD_MS = 250L
+
+        /** Пауза між сигналами в черзі. */
+        const val GAP_MS = 120L
+    }
+
     private val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 100)
     private val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+    private val handler = Handler(Looper.getMainLooper())
+    private var busyUntil = 0L
+    private var released = false
 
-    fun success() { tone.startTone(ToneGenerator.TONE_PROP_ACK, 150) }
-    fun beep() { tone.startTone(ToneGenerator.TONE_PROP_BEEP, 100) }
+    fun success() = play(150) { tone.startTone(ToneGenerator.TONE_PROP_ACK, 150) }
 
-    fun warning() {
+    fun beep() = play(100) { tone.startTone(ToneGenerator.TONE_PROP_BEEP, 100) }
+
+    fun warning() = play(200) {
         tone.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 200)
         vibrate(200)
     }
 
-    fun error() {
+    fun error() = play(300) {
         tone.startTone(ToneGenerator.TONE_CDMA_ABBR_ALERT, 300)
         vibrate(300)
     }
 
     fun release() {
+        released = true
+        handler.removeCallbacksAndMessages(null)
         tone.release()
+    }
+
+    /** Ставить сигнал у чергу: не раніше ніж через [LEAD_MS] і не раніше завершення попереднього. */
+    private fun play(durationMs: Long, action: () -> Unit) {
+        val now = SystemClock.uptimeMillis()
+        val start = maxOf(now + LEAD_MS, busyUntil)
+        busyUntil = start + durationMs + GAP_MS
+        handler.postAtTime({ if (!released) action() }, start)
     }
 
     private fun vibrate(ms: Long) {
