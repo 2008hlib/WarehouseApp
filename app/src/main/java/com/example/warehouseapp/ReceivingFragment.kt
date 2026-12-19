@@ -108,7 +108,7 @@ class ReceivingFragment : Fragment() {
     }
 
     // ── Імпорт ─────────────────────────────────────────────────────────────
-    // Колонки: 0 штрихкод, 1 кількість
+    // Колонки: 0 штрихкод, 1 артикул, 2 кількість
 
     private fun loadExcelFile(uri: Uri) {
         statusTextView.text = "Завантаження файлу..."
@@ -116,11 +116,7 @@ class ReceivingFragment : Fragment() {
         Bg.io {
             try {
                 val rows = Excel.readRows(ctx, uri)
-                Bg.ui {
-                    if (view == null) return@ui
-                    // Каталог і база штрихкодів мають бути завантажені, інакше штрихкоди лишаться «як є»
-                    Catalog.whenLoaded { if (view != null) buildItems(rows) }
-                }
+                Bg.ui { if (view != null) buildItems(rows) }
             } catch (e: Exception) {
                 Bg.ui {
                     if (view == null) return@ui
@@ -131,23 +127,34 @@ class ReceivingFragment : Fragment() {
         }
     }
 
+    /** Рядки з однаковим артикулом склеюються в одну позицію, кількості додаються. */
     private fun buildItems(rows: List<List<String>>) {
         items.clear()
         indexByArticle.clear()
-        for (r in rows) {
-            val barcode = r.at(0)
-            val quantity = r.at(1).toQuantity()
-            if (barcode.isEmpty() || quantity <= 0) continue
+        ReceivingStore.barcodes.clear()
 
-            val article = Catalog.article(barcode) ?: Text.barcode(barcode)
-            val existing = indexByArticle[article.lowercase()]
-            if (existing != null) {
+        for (r in rows) {
+            val barcode = Text.barcode(r.at(0))
+            val quantity = r.at(2).toQuantity()
+            if (quantity <= 0) continue
+
+            // Артикул з файлу; якщо порожній — пробуємо знайти за штрихкодом у загальному каталозі
+            val article = Text.cleanArticle(r.at(1)).ifEmpty { if (barcode.isEmpty()) "" else Catalog.article(barcode).orEmpty() }
+            if (article.isEmpty()) continue
+
+            val key = article.lowercase()
+            val existing = indexByArticle[key]
+            val index = if (existing != null) {
                 items[existing].expected += quantity
+                existing
             } else {
-                indexByArticle[article.lowercase()] = items.size
+                indexByArticle[key] = items.size
                 items.add(ReceivingStore.Item(article, quantity))
+                items.size - 1
             }
+            if (barcode.isNotEmpty()) ReceivingStore.barcodes[barcode] = items[index].article
         }
+
         ReceivingStore.save(requireContext())
         adapter.notifyDataSetChanged()
         updateStatus()
@@ -159,14 +166,23 @@ class ReceivingFragment : Fragment() {
     private fun handleScan(input: String) {
         val normalized = Text.barcode(input)
 
-        // 1. Скан уже є артикулом зі списку
+        // 1. Штрихкод із завантаженого файлу → артикул → позиція (миттєво)
+        ReceivingStore.articleForBarcode(normalized)?.let { article ->
+            val index = indexByArticle[article.lowercase()]
+            if (index != null) {
+                count(index)
+                return
+            }
+        }
+
+        // 2. Скан уже є артикулом зі списку
         val direct = findInList(normalized)
         if (direct != -1) {
             count(direct)
             return
         }
 
-        // 2. Штрихкод → артикул → позиція в списку
+        // 3. Запасний варіант: штрихкод з загального каталогу
         Catalog.resolveBarcode(normalized) { article ->
             if (view == null) return@resolveBarcode
             if (article == null) {
@@ -227,6 +243,14 @@ class ReceivingFragment : Fragment() {
         }
     }
 
+    /** Ручна зміна лічильника кнопками «−» / «+» (без звуку). */
+    private fun changeScanned(item: ReceivingStore.Item, delta: Int) {
+        item.scanned = (item.scanned + delta).coerceAtLeast(0)
+        ReceivingStore.save(requireContext())
+        adapter.notifyDataSetChanged()
+        updateStatus()
+    }
+
     // ── Діалоги ────────────────────────────────────────────────────────────
 
     private fun showEditScannedDialog(position: Int) {
@@ -263,9 +287,8 @@ class ReceivingFragment : Fragment() {
             .setTitle("⚠️ Очистити список?")
             .setMessage("Ви впевнені, що хочете очистити весь список прийому?\n\nЦю дію не можна скасувати!")
             .setPositiveButton("Так, очистити") { _, _ ->
-                items.clear()
+                ReceivingStore.clear(requireContext())
                 indexByArticle.clear()
-                ReceivingStore.save(requireContext())
                 adapter.notifyDataSetChanged()
                 updateStatus()
                 requireContext().toast("✓ Список очищено")
@@ -328,6 +351,10 @@ class ReceivingFragment : Fragment() {
             view.findViewById<TextView>(R.id.expectedTextView)?.text = item.expected.toString()
             scannedText?.text = item.scanned.toString()
             scannedText?.setOnClickListener { showEditScannedDialog(position) }
+            view.findViewById<View>(R.id.minusButton)?.setOnClickListener {
+                if (item.scanned > 0) changeScanned(item, -1)
+            }
+            view.findViewById<View>(R.id.plusButton)?.setOnClickListener { changeScanned(item, 1) }
 
             val (background, textColor) = when {
                 item.scanned > item.expected -> Pair("#FFCDD2", "#D32F2F")

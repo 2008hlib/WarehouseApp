@@ -56,6 +56,14 @@ object Text {
         return b
     }
 
+    private val NUMERIC_DOT_ZERO = Regex("^\\d+\\.0$")
+
+    /** Числовий артикул з Excel приходить як "12345.0" — прибираємо ".0". */
+    fun cleanArticle(raw: String): String {
+        val t = raw.trim()
+        return if (NUMERIC_DOT_ZERO.matches(t)) t.dropLast(2) else t
+    }
+
     /** Прибирає суфікс кольору/варіанту (1–3 великі літери) з артикулу виду A.B.C.XX. */
     fun articleBase(article: String): String {
         if (article.indexOf('.') < 0) return article
