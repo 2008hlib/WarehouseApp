@@ -374,7 +374,7 @@ class CellsFragment : Fragment() {
 
     private sealed class Row {
         class Header(val name: String, val cells: List<CellStore.Cell>) : Row()
-        class Item(val cell: CellStore.Cell) : Row()
+        class Item(val cell: CellStore.Cell, val grouped: Boolean) : Row()
     }
 
     private class CellListAdapter(
@@ -402,9 +402,15 @@ class CellsFragment : Fragment() {
             val groups = LinkedHashMap<String, MutableList<CellStore.Cell>>()
             cells.forEach { groups.getOrPut(Text.cellGroup(it.id)) { mutableListOf() }.add(it) }
             val out = ArrayList<Row>(cells.size + groups.size)
-            for ((name, list) in groups) {
+            // Групи за алфавітом; комірка, що одна в своїй групі, показується окремим рядком без папки
+            for (name in groups.keys.sortedWith(Text.naturalOrder)) {
+                val list = groups.getValue(name).sortedWith { a, b -> Text.naturalOrder.compare(a.id, b.id) }
+                if (list.size == 1) {
+                    out.add(Row.Item(list[0], grouped = false))
+                    continue
+                }
                 out.add(Row.Header(name, list))
-                if (expandAll || name in expandedGroups) list.forEach { out.add(Row.Item(it)) }
+                if (expandAll || name in expandedGroups) list.forEach { out.add(Row.Item(it, grouped = true)) }
             }
             rows = out
             notifyDataSetChanged()
@@ -423,7 +429,7 @@ class CellsFragment : Fragment() {
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
             when (val row = rows[position]) {
                 is Row.Header -> headerView(row, convertView, parent)
-                is Row.Item -> itemView(row.cell, convertView, parent)
+                is Row.Item -> itemView(row.cell, row.grouped, convertView, parent)
             }
 
         private fun headerView(row: Row.Header, convertView: View?, parent: ViewGroup): View {
@@ -442,9 +448,11 @@ class CellsFragment : Fragment() {
             return view
         }
 
-        private fun itemView(cell: CellStore.Cell, convertView: View?, parent: ViewGroup): View {
+        private fun itemView(cell: CellStore.Cell, grouped: Boolean, convertView: View?, parent: ViewGroup): View {
             val view = convertView ?: LayoutInflater.from(context).inflate(R.layout.item_cell, parent, false)
 
+            val d = context.resources.displayMetrics.density
+            view.setPadding((if (grouped) 28 else 12).times(d).toInt(), view.paddingTop, view.paddingRight, view.paddingBottom)
             view.findViewById<CheckBox>(R.id.cellCheckBox)?.apply {
                 visibility = if (isSelectionMode) View.VISIBLE else View.GONE
                 isChecked = cell.id in selectedCells

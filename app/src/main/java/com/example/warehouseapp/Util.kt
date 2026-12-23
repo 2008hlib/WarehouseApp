@@ -90,10 +90,38 @@ object Text {
         return CellKey(2, t.uppercase(), 0)
     }
 
-    /** Назва групи комірки: B1, B2, B12 → "B"; KIDS 1 → "KIDS"; усе інше → "Інші". */
+    /**
+     * Назва групи комірки: B1, B2, B12 → "B"; F3,5 → "F"; KIDS 1 → "KIDS".
+     * Якщо назва не починається з літери, групою є сама назва (така комірка в списку стоїть окремо).
+     */
     fun cellGroup(id: String): String {
         val key = cellKey(id)
-        return if (key.group == 2) "Інші" else key.letters.trim()
+        if (key.group != 2) return key.letters.trim()
+        val t = id.trim()
+        return if (t.isNotEmpty() && t[0].isLetter()) t[0].uppercase() else t
+    }
+
+    /** Природне порівняння назв: A2 < A10, F3 < F3,5 < F4. */
+    val naturalOrder: Comparator<String> = Comparator { x, y ->
+        var i = 0
+        var j = 0
+        while (i < x.length && j < y.length) {
+            if (x[i].isDigit() && y[j].isDigit()) {
+                var ie = i; while (ie < x.length && x[ie].isDigit()) ie++
+                var je = j; while (je < y.length && y[je].isDigit()) je++
+                val nx = x.substring(i, ie).trimStart('0')
+                val ny = y.substring(j, je).trimStart('0')
+                if (nx.length != ny.length) return@Comparator nx.length - ny.length
+                val c = nx.compareTo(ny)
+                if (c != 0) return@Comparator c
+                i = ie; j = je
+            } else {
+                val c = x[i].uppercaseChar().compareTo(y[j].uppercaseChar())
+                if (c != 0) return@Comparator c
+                i++; j++
+            }
+        }
+        (x.length - i) - (y.length - j)
     }
 
     /** Сортування маршруту збору (підсорт, продажі): літери комірки, потім число. */
