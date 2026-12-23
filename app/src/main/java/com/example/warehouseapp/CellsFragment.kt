@@ -375,7 +375,7 @@ class CellsFragment : Fragment() {
             view.findViewById<TextView>(R.id.cellNameTextView)?.text = cell.id
             view.findViewById<TextView>(R.id.cellCommentTextView)?.text = cell.comment
 
-            view.setBackgroundColor(
+            view.setCard(
                 when {
                     highlightedCellId == cell.id -> Color.parseColor("#A5D6A7")
                     cell.id in cellsWithDuplicates -> Color.parseColor("#FFCDD2")

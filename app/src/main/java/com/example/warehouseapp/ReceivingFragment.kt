@@ -441,7 +441,7 @@ class ReceivingFragment : Fragment() {
                 item.scanned > 0 -> Pair("#FFF9C4", "#F57F17")
                 else -> Pair("#FFFFFF", "#000000")
             }
-            view.setBackgroundColor(Color.parseColor(background))
+            view.setCard(Color.parseColor(background))
             scannedText?.setTextColor(Color.parseColor(textColor))
             return view
         }

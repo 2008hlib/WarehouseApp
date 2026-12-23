@@ -442,7 +442,7 @@ class SalesFragment : Fragment() {
                     sale.checked = isChecked
                     SalesStore.save(context)
                     updateStatus()
-                    view.setBackgroundColor(rowColor(sale))
+                    view.setCard(rowColor(sale))
                     val all = sales.all { it.checked }
                     if (selectAllCheckBox.isChecked != all) {
                         // Без каскаду: програмна зміна не повинна відмічати/знімати всі рядки
@@ -458,7 +458,7 @@ class SalesFragment : Fragment() {
                 }
             }
 
-            view.setBackgroundColor(rowColor(sale))
+            view.setCard(rowColor(sale))
             return view
         }
 

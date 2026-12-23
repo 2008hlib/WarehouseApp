@@ -215,7 +215,7 @@ class InventoryFragment : Fragment() {
             }
 
             // Червоний фон — збіг залишків, рожевий — артикул не знайдено
-            view.setBackgroundColor(
+            view.setCard(
                 when {
                     item.isMatched -> Color.parseColor("#FFCDD2")
                     item.article.isEmpty() -> Color.parseColor("#FFEBEE")

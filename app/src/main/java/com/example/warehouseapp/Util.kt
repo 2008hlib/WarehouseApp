@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
 import android.media.ToneGenerator
+import android.view.View
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -227,4 +228,18 @@ class Feedback(context: Context) {
     private fun vibrate(ms: Long) {
         vibrator.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE))
     }
+}
+
+
+// ── Оформлення ──────────────────────────────────────────────────────────────
+
+/** Фон рядка списку у вигляді картки із заокругленням, тонкою рамкою та відступами від країв. */
+fun View.setCard(color: Int) {
+    val d = resources.displayMetrics.density
+    val shape = android.graphics.drawable.GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = 12 * d
+        setStroke((1 * d).toInt().coerceAtLeast(1), 0xFFE0E5EE.toInt())
+    }
+    background = android.graphics.drawable.InsetDrawable(shape, (8 * d).toInt(), (3 * d).toInt(), (8 * d).toInt(), (3 * d).toInt())
 }

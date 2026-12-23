@@ -407,7 +407,7 @@ class CellActivity : AppCompatActivity() {
             text2.text = item.comment.ifEmpty { "—" }
             text2.setTextColor(if (item.comment.isNotEmpty()) Color.DKGRAY else Color.LTGRAY)
 
-            view.setBackgroundColor(
+            view.setCard(
                 when {
                     position == highlighted -> Color.parseColor("#A5D6A7")
                     item.article in duplicates -> Color.parseColor("#FFCDD2")
