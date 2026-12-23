@@ -4,15 +4,14 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
-    android:background="#F3F5F9">
+    android:background="#FFFFFF">
 
     <!-- Toolbar -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="56dp"
         android:orientation="horizontal"
-        android:background="#16A34A"
-        android:elevation="6dp"
+        android:background="#66BB6A"
         android:gravity="center_vertical"
         android:paddingStart="8dp"
         android:paddingEnd="12dp">
@@ -83,7 +82,7 @@
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
-                    android:background="@drawable/field_bg"
+                    android:background="#FFFFFF"
                     android:hint="Штрих-код або артикул"
                     android:imeOptions="actionSearch"
                     android:inputType="text"
@@ -109,7 +108,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="16dp"
-                android:backgroundTint="#16A34A"
+                android:backgroundTint="#66BB6A"
                 android:padding="16dp"
                 android:text="📋 Підсорт"
                 android:textSize="18sp" />

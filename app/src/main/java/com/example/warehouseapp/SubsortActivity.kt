@@ -286,14 +286,14 @@ class SubsortActivity : AppCompatActivity() {
             }
 
             if (item.isDone) {
-                view.setCard(Color.parseColor("#E0E0E0"))
+                view.setBackgroundColor(Color.parseColor("#E0E0E0"))
                 val gray = Color.parseColor("#888888")
                 articleText.setTextColor(gray)
                 sizeText.setTextColor(gray)
                 quantityText.setTextColor(gray)
                 cellText.setTextColor(gray)
             } else {
-                view.setCard(Color.WHITE)
+                view.setBackgroundColor(Color.WHITE)
                 articleText.setTextColor(Color.BLACK)
                 sizeText.setTextColor(Color.parseColor("#333333"))
                 quantityText.setTextColor(Color.parseColor("#333333"))

@@ -84,11 +84,8 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:divider="@android:color/transparent"
-        android:dividerHeight="0dp"
-        android:clipToPadding="false"
-        android:paddingTop="4dp"
-        android:paddingBottom="8dp"
+        android:divider="#E0E0E0"
+        android:dividerHeight="1dp"
         android:padding="8dp"
         android:background="#FFFFFF" />
 

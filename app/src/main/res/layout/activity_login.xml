@@ -6,7 +6,7 @@
     android:orientation="vertical"
     android:gravity="center"
     android:padding="32dp"
-    android:background="#F3F5F9">
+    android:background="#FFFFFF">
 
     <TextView
         android:layout_width="wrap_content"
@@ -14,7 +14,7 @@
         android:text="Warehouse App"
         android:textSize="28sp"
         android:textStyle="bold"
-        android:textColor="#1E3A8A"
+        android:textColor="#333333"
         android:layout_marginBottom="8dp" />
 
     <TextView
@@ -33,7 +33,7 @@
         android:textSize="18sp"
         android:gravity="center"
         android:inputType="textCapCharacters"
-        android:background="@drawable/field_bg"
+        android:background="@android:drawable/edit_text"
         android:padding="12dp"
         android:layout_marginBottom="24dp" />
 
@@ -44,7 +44,7 @@
         android:text="Увійти"
         android:textSize="18sp"
         android:textColor="#FFFFFF"
-        android:backgroundTint="#2563EB" />
+        android:backgroundTint="#4CAF50" />
 
     <TextView
         android:id="@+id/errorTextView"

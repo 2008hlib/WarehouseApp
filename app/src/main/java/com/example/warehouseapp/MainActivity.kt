@@ -75,17 +75,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadFragment(fragment: Fragment) {
-        // Колір рядка стану збігається з шапкою вкладки
-        window.statusBarColor = android.graphics.Color.parseColor(
-            when (fragment) {
-                is CellsFragment -> "#1D4ED8"
-                is SizeGridFragment -> "#15803D"
-                is SalesFragment -> "#C73A3F"
-                is ReceivingFragment -> "#C77700"
-                is InventoryFragment -> "#5B3BC4"
-                else -> "#1E3A8A"
-            }
-        )
         supportFragmentManager.beginTransaction()
             .replace(R.id.contentFrame, fragment)
             .commit()
