@@ -39,7 +39,7 @@
 
     <TextView
         android:id="@+id/cellTextView"
-        android:layout_width="56dp"
+        android:layout_width="64dp"
         android:layout_height="wrap_content"
         android:text="A1"
         android:textSize="14sp"

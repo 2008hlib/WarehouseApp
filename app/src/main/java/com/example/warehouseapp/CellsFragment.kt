@@ -385,6 +385,7 @@ class CellsFragment : Fragment() {
 
         private var cells: List<CellStore.Cell> = emptyList()
         private var cellsWithDuplicates: Set<String> = emptySet()
+        private var snap: CellStore.Snapshot? = null
         private var rows: List<Row> = emptyList()
 
         var isSelectionMode = false
@@ -394,6 +395,7 @@ class CellsFragment : Fragment() {
         fun update(newCells: List<CellStore.Cell>, duplicates: Set<String>) {
             cells = newCells
             cellsWithDuplicates = duplicates
+            snap = CellStore.snapshot
             rebuild()
         }
 
@@ -448,6 +450,16 @@ class CellsFragment : Fragment() {
             return view
         }
 
+        /** Інші комірки, де лежать дублі артикулів цієї комірки. */
+        private fun otherCellsOf(cell: CellStore.Cell): List<String> {
+            val s = snap ?: return emptyList()
+            return cell.articles.asSequence()
+                .flatMap { s.cellsFor(it).asSequence() }
+                .filter { it != cell.id }
+                .distinct()
+                .toList()
+        }
+
         private fun itemView(cell: CellStore.Cell, grouped: Boolean, convertView: View?, parent: ViewGroup): View {
             val view = convertView ?: LayoutInflater.from(context).inflate(R.layout.item_cell, parent, false)
 
@@ -459,6 +471,11 @@ class CellsFragment : Fragment() {
             }
             view.findViewById<TextView>(R.id.cellNameTextView)?.text = cell.id
             view.findViewById<TextView>(R.id.cellCommentTextView)?.text = cell.comment
+            view.findViewById<TextView>(R.id.cellDuplicateTextView)?.apply {
+                val others = if (cell.id in cellsWithDuplicates) otherCellsOf(cell) else emptyList()
+                text = if (others.size > 3) others.take(3).joinToString(", ") + " …" else others.joinToString(", ")
+                visibility = if (others.isEmpty()) View.GONE else View.VISIBLE
+            }
 
             view.setBackgroundColor(
                 when {

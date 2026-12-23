@@ -3,6 +3,7 @@ package com.example.warehouseapp
 import android.content.Context
 import android.graphics.Color
 import android.os.Bundle
+import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
@@ -135,6 +136,7 @@ class CellActivity : AppCompatActivity() {
         }
 
         adapter.duplicates = snap.duplicates
+        adapter.cellId = cellId
         adapter.highlighted = highlightPosition
         adapter.notifyDataSetChanged()
 
@@ -392,13 +394,14 @@ class CellActivity : AppCompatActivity() {
 
         var duplicates: Set<String> = emptySet()
         var highlighted = -1
+        var cellId: String = ""
 
         override fun getCount() = items.size
         override fun getItem(position: Int) = items[position]
         override fun getItemId(position: Int) = position.toLong()
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-            val view = convertView ?: View.inflate(context, android.R.layout.simple_list_item_2, null)
+            val view = convertView ?: LayoutInflater.from(context).inflate(R.layout.item_cell_article, parent, false)
             val item = items[position]
             val text1 = view.findViewById<TextView>(android.R.id.text1)
             val text2 = view.findViewById<TextView>(android.R.id.text2)
@@ -406,6 +409,14 @@ class CellActivity : AppCompatActivity() {
             text1.text = item.article
             text2.text = item.comment.ifEmpty { "—" }
             text2.setTextColor(if (item.comment.isNotEmpty()) Color.DKGRAY else Color.LTGRAY)
+
+            view.findViewById<TextView>(R.id.otherCellTextView).apply {
+                val others = if (item.article in duplicates) {
+                    CellStore.snapshot?.cellsFor(item.article).orEmpty().filter { it != cellId }
+                } else emptyList()
+                text = if (others.size > 3) others.take(3).joinToString(", ") + " …" else others.joinToString(", ")
+                visibility = if (others.isEmpty()) View.GONE else View.VISIBLE
+            }
 
             view.setBackgroundColor(
                 when {

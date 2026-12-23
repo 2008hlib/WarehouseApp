@@ -243,7 +243,8 @@ class SalesFragment : Fragment() {
 
         cardCounterTextView.text = "${index + 1} / ${cardArticles.size}"
         cardArticleTextView.text = article
-        cardCellTextView.text = forArticle.firstOrNull()?.cellId.orEmpty().ifEmpty { "—" }
+        cardCellTextView.text = cellsOf(article, forArticle.firstOrNull()?.cellId.orEmpty())
+            .joinToString(" / ").ifEmpty { "—" }
 
         cardSalesSizeTextView.text = forArticle.filter { it.size.isNotEmpty() }
             .sortedBy { Text.sizeOrder(it.size) }
@@ -342,7 +343,8 @@ class SalesFragment : Fragment() {
         SalesStore.direction = 1
         for ((key, count) in grouped) {
             val (article, size) = key
-            val cell = cellByArticle.getOrPut(article) { snap.cellsForFuzzy(article).firstOrNull() }
+            // Першою береться комірка, що раніше за інші стоїть у маршруті збору; усі решта показуються поруч
+            val cell = cellByArticle.getOrPut(article) { snap.cellsForFuzzy(article).minByOrNull { Text.routeKey(it) } }
             // Артикули без знайденої комірки не показуємо
             if (cell != null) sales.add(SalesStore.Sale(article, size, cell, count))
         }
@@ -362,7 +364,7 @@ class SalesFragment : Fragment() {
             .setTitle(sale.article)
             .setItems(arrayOf("✏️ Відкрити комірку", "🗑️ Видалити зі списку")) { _, which ->
                 when (which) {
-                    0 -> requireContext().openCell(sale.cellId, sale.article)
+                    0 -> openCellOf(sale.article, sale.cellId)
                     1 -> {
                         sales.remove(sale)
                         SalesStore.save(requireContext())
@@ -374,6 +376,27 @@ class SalesFragment : Fragment() {
             }.show()
     }
 
+    /** Усі комірки, де лежить артикул (за поточним станом складу); якщо склад не знайшов — збережена. */
+    private fun cellsOf(article: String, fallback: String): List<String> {
+        val found = CellStore.snapshot?.cellsForFuzzy(article).orEmpty()
+        return if (found.isNotEmpty()) found.sortedBy { Text.routeKey(it) } else listOfNotNull(fallback.ifEmpty { null })
+    }
+
+    /** Відкриває комірку артикулу; якщо їх кілька — спершу питає, яку саме. */
+    private fun openCellOf(article: String, fallback: String) {
+        val ctx = requireContext()
+        val cells = cellsOf(article, fallback)
+        when {
+            cells.isEmpty() -> ctx.toast("Комірку не знайдено")
+            cells.size == 1 -> ctx.openCell(cells[0], article)
+            else -> AlertDialog.Builder(ctx)
+                .setTitle("$article: комірки")
+                .setItems(cells.toTypedArray()) { _, which -> ctx.openCell(cells[which], article) }
+                .setNegativeButton("Скасувати", null)
+                .show()
+        }
+    }
+
     private fun showArticleMenu(article: String, cellId: String) {
         val ctx = requireContext()
         AlertDialog.Builder(ctx)
@@ -381,10 +404,7 @@ class SalesFragment : Fragment() {
             .setItems(arrayOf("📋 Скопіювати артикул", "📦 Знайти комірку", "📐 Розмірна сітка", "🌐 Знайти в інтернеті")) { _, which ->
                 when (which) {
                     0 -> ctx.copyArticle(article)
-                    1 -> {
-                        val cell = cellId.ifEmpty { CellStore.snapshot?.cellsForFuzzy(article)?.firstOrNull().orEmpty() }
-                        if (cell.isNotEmpty()) ctx.openCell(cell, article) else ctx.toast("Комірку не знайдено")
-                    }
+                    1 -> openCellOf(article, cellId)
                     2 -> ctx.openSizeGrid(Text.articleBase(article))
                     3 -> ctx.searchInInternet(article)
                 }
@@ -431,7 +451,7 @@ class SalesFragment : Fragment() {
                 }
             }
             view.findViewById<TextView>(R.id.cellTextView)?.apply {
-                text = sale.cellId.ifEmpty { "—" }
+                text = cellsOf(sale.article, sale.cellId).joinToString("\n").ifEmpty { "—" }
                 setTextColor(Color.parseColor("#388E3C"))
             }
 
