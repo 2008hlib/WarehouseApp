@@ -44,6 +44,9 @@ class CellsFragment : Fragment() {
     private var isSelectionMode = false
     private val selectedCells = mutableSetOf<String>()
 
+    /** Розгорнуті групи (B, KIDS, ...). Під час фільтра за артикулом розгортаються всі. */
+    private val expandedGroups = mutableSetOf<String>()
+
     private val storeListener: () -> Unit = { refresh() }
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View? {
@@ -69,7 +72,7 @@ class CellsFragment : Fragment() {
 
         feedback = Feedback(requireContext())
 
-        adapter = CellListAdapter(requireContext(), selectedCells)
+        adapter = CellListAdapter(requireContext(), selectedCells, expandedGroups)
         cellsListView.adapter = adapter
 
         backCallback = object : OnBackPressedCallback(false) {
@@ -97,13 +100,24 @@ class CellsFragment : Fragment() {
         cancelSelectionButton.setOnClickListener { exitSelectionMode() }
 
         cellsListView.setOnItemClickListener { _, _, position, _ ->
-            val cell = shownCells.getOrNull(position) ?: return@setOnItemClickListener
-            if (isSelectionMode) toggleCellSelection(cell.id) else requireContext().openCell(cell.id)
+            when (val row = adapter.rowAt(position) ?: return@setOnItemClickListener) {
+                is Row.Header -> toggleGroup(row.name)
+                is Row.Item ->
+                    if (isSelectionMode) toggleCellSelection(row.cell.id) else requireContext().openCell(row.cell.id)
+            }
         }
         cellsListView.setOnItemLongClickListener { _, _, position, _ ->
-            val cell = shownCells.getOrNull(position) ?: return@setOnItemLongClickListener true
-            if (!isSelectionMode) startSelectionMode()
-            toggleCellSelection(cell.id)
+            when (val row = adapter.rowAt(position) ?: return@setOnItemLongClickListener true) {
+                is Row.Header -> {
+                    // Довге натискання на групу: вибрати (або зняти вибір з) усіх комірок групи
+                    if (!isSelectionMode) startSelectionMode()
+                    toggleGroupSelection(row.cells)
+                }
+                is Row.Item -> {
+                    if (!isSelectionMode) startSelectionMode()
+                    toggleCellSelection(row.cell.id)
+                }
+            }
             true
         }
 
@@ -147,6 +161,7 @@ class CellsFragment : Fragment() {
         } else snap.cells
 
         selectedCells.retainAll(snap.byId.keys)
+        adapter.expandAll = filterArticle != null
         adapter.update(shownCells, snap.cellsWithDuplicates)
 
         statusTextView.text = when {
@@ -224,9 +239,10 @@ class CellsFragment : Fragment() {
     }
 
     private fun highlightCell(cellId: String) {
+        expandedGroups.add(Text.cellGroup(cellId))
         adapter.highlightedCellId = cellId
-        adapter.notifyDataSetChanged()
-        val position = shownCells.indexOfFirst { it.id == cellId }
+        adapter.rebuild()
+        val position = adapter.positionOfCell(cellId)
         if (position >= 0) cellsListView.smoothScrollToPosition(position)
         view?.postDelayed({
             adapter.highlightedCellId = null
@@ -288,6 +304,19 @@ class CellsFragment : Fragment() {
         backCallback.isEnabled = filterArticle != null
     }
 
+    private fun toggleGroup(name: String) {
+        if (adapter.expandAll) return
+        if (!expandedGroups.remove(name)) expandedGroups.add(name)
+        adapter.rebuild()
+    }
+
+    private fun toggleGroupSelection(cells: List<CellStore.Cell>) {
+        val ids = cells.map { it.id }
+        if (selectedCells.containsAll(ids)) selectedCells.removeAll(ids.toSet()) else selectedCells.addAll(ids)
+        updateSelectionCount()
+        adapter.notifyDataSetChanged()
+    }
+
     private fun toggleCellSelection(cellId: String) {
         if (!selectedCells.remove(cellId)) selectedCells.add(cellId)
         updateSelectionCount()
@@ -343,30 +372,78 @@ class CellsFragment : Fragment() {
 
     // ── Адаптер ────────────────────────────────────────────────────────────
 
+    private sealed class Row {
+        class Header(val name: String, val cells: List<CellStore.Cell>) : Row()
+        class Item(val cell: CellStore.Cell) : Row()
+    }
+
     private class CellListAdapter(
         private val context: Context,
-        private val selectedCells: Set<String>
+        private val selectedCells: Set<String>,
+        private val expandedGroups: Set<String>
     ) : BaseAdapter() {
 
         private var cells: List<CellStore.Cell> = emptyList()
         private var cellsWithDuplicates: Set<String> = emptySet()
+        private var rows: List<Row> = emptyList()
 
         var isSelectionMode = false
         var highlightedCellId: String? = null
+        var expandAll = false
 
         fun update(newCells: List<CellStore.Cell>, duplicates: Set<String>) {
             cells = newCells
             cellsWithDuplicates = duplicates
+            rebuild()
+        }
+
+        /** Збирає плоский список: заголовок групи, а під ним її комірки, якщо група розгорнута. */
+        fun rebuild() {
+            val groups = LinkedHashMap<String, MutableList<CellStore.Cell>>()
+            cells.forEach { groups.getOrPut(Text.cellGroup(it.id)) { mutableListOf() }.add(it) }
+            val out = ArrayList<Row>(cells.size + groups.size)
+            for ((name, list) in groups) {
+                out.add(Row.Header(name, list))
+                if (expandAll || name in expandedGroups) list.forEach { out.add(Row.Item(it)) }
+            }
+            rows = out
             notifyDataSetChanged()
         }
 
-        override fun getCount() = cells.size
-        override fun getItem(position: Int) = cells[position]
-        override fun getItemId(position: Int) = position.toLong()
+        fun rowAt(position: Int): Row? = rows.getOrNull(position)
 
-        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+        fun positionOfCell(cellId: String) = rows.indexOfFirst { it is Row.Item && it.cell.id == cellId }
+
+        override fun getCount() = rows.size
+        override fun getItem(position: Int) = rows[position]
+        override fun getItemId(position: Int) = position.toLong()
+        override fun getViewTypeCount() = 2
+        override fun getItemViewType(position: Int) = if (rows[position] is Row.Header) 0 else 1
+
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
+            when (val row = rows[position]) {
+                is Row.Header -> headerView(row, convertView, parent)
+                is Row.Item -> itemView(row.cell, convertView, parent)
+            }
+
+        private fun headerView(row: Row.Header, convertView: View?, parent: ViewGroup): View {
+            val view = convertView ?: LayoutInflater.from(context).inflate(R.layout.item_cell_group, parent, false)
+            val open = expandAll || row.name in expandedGroups
+            val selected = row.cells.count { it.id in selectedCells }
+            val hasDuplicates = row.cells.any { it.id in cellsWithDuplicates }
+
+            view.findViewById<TextView>(R.id.groupArrowTextView)?.text = if (open) "▾" else "▸"
+            view.findViewById<TextView>(R.id.groupNameTextView)?.text = row.name
+            view.findViewById<TextView>(R.id.groupCountTextView)?.text = buildString {
+                append(row.cells.size)
+                if (selected > 0) append("  ✓ ").append(selected)
+                if (hasDuplicates) append("  ⚠")
+            }
+            return view
+        }
+
+        private fun itemView(cell: CellStore.Cell, convertView: View?, parent: ViewGroup): View {
             val view = convertView ?: LayoutInflater.from(context).inflate(R.layout.item_cell, parent, false)
-            val cell = cells[position]
 
             view.findViewById<CheckBox>(R.id.cellCheckBox)?.apply {
                 visibility = if (isSelectionMode) View.VISIBLE else View.GONE

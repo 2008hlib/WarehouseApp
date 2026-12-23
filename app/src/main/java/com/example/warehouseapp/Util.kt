@@ -90,6 +90,12 @@ object Text {
         return CellKey(2, t.uppercase(), 0)
     }
 
+    /** Назва групи комірки: B1, B2, B12 → "B"; KIDS 1 → "KIDS"; усе інше → "Інші". */
+    fun cellGroup(id: String): String {
+        val key = cellKey(id)
+        return if (key.group == 2) "Інші" else key.letters.trim()
+    }
+
     /** Сортування маршруту збору (підсорт, продажі): літери комірки, потім число. */
     fun routeKey(cellId: String): CellKey =
         CellKey(0, cellId.filter { it.isLetter() }.uppercase(), cellId.filter { it.isDigit() }.toIntOrNull() ?: 0)
