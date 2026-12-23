@@ -67,6 +67,7 @@ class InventoryFragment : Fragment() {
         loadingOverlay = view.findViewById(R.id.loadingOverlay)
         loadingTextView = view.findViewById(R.id.loadingTextView)
         searchEditText = view.findViewById(R.id.searchEditText)
+        searchEditText.lockSoftKeyboard()
 
         adapter = InventoryAdapter(requireContext())
         inventoryListView.adapter = adapter

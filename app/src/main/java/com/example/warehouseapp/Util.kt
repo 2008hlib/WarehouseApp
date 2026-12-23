@@ -134,8 +134,17 @@ fun Context.copyArticle(article: String) {
 // ── Клавіатура для полів сканера ───────────────────────────────────────────
 // Поле сканера за замовчуванням не показує екранну клавіатуру.
 
+/** Клавіатура не відкривається сама; відкривається тільки дотиком до поля (або кнопкою). */
+@android.annotation.SuppressLint("ClickableViewAccessibility")
 fun EditText.lockSoftKeyboard() {
     showSoftInputOnFocus = false
+    setOnTouchListener { v, event ->
+        if (event.action == android.view.MotionEvent.ACTION_UP) {
+            (v as EditText).showKeyboard()
+            v.performClick()
+        }
+        false
+    }
     requestFocus()
 }
 
@@ -183,8 +192,11 @@ class Feedback(context: Context) {
 
     fun success() = play(150) { tone.startTone(ToneGenerator.TONE_PROP_ACK, 150) }
 
-    /** М'який одиночний тон: «цей артикул уже сканували раніше». */
-    fun returning() = play(200) { tone.startTone(ToneGenerator.TONE_PROP_PROMPT, 200) }
+    /** Чіткий двотональний сигнал, не схожий на звичайний скан: «цей артикул уже сканували раніше». */
+    fun returning() = play(350) {
+        tone.startTone(ToneGenerator.TONE_CDMA_ALERT_NETWORK_LITE, 350)
+        vibrate(80)
+    }
 
     fun beep() = play(100) { tone.startTone(ToneGenerator.TONE_PROP_BEEP, 100) }
 
