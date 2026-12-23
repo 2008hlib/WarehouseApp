@@ -38,6 +38,9 @@ class ReceivingFragment : Fragment() {
     private lateinit var adapter: ReceivingAdapter
     private lateinit var feedback: Feedback
 
+    /** Артикул, відсканований останнім (лише в пам'яті): для звуку «повернулись до раніше сканованого». */
+    private var lastScanned: ReceivingStore.Item? = null
+
     /** Артикул у нижньому регістрі → позиція в списку. Точний збіг без обходу списку. */
     private val indexByArticle = HashMap<String, Int>()
 
@@ -137,6 +140,7 @@ class ReceivingFragment : Fragment() {
         items.clear()
         indexByArticle.clear()
         ReceivingStore.barcodes.clear()
+        lastScanned = null
 
         var noQuantity = 0
         var noArticle = 0
@@ -270,16 +274,22 @@ class ReceivingFragment : Fragment() {
 
     private fun count(index: Int) {
         val item = items[index]
+        // Повернення: артикул уже сканували раніше, а перед цим сканували інший
+        val returning = item.scanned > 0 && lastScanned !== item
+        lastScanned = item
+
         item.scanned++
         ReceivingStore.save(requireContext())
         adapter.notifyDataSetChanged()
         updateStatus()
         itemsListView.smoothScrollToPosition(index)
+        // Пріоритет: перевищення, потім повернення до раніше сканованого, потім звичайні сигнали
         when {
             item.scanned > item.expected -> {
                 feedback.error()
                 requireContext().toast("⚠️ Перевищення! ${item.article}: ${item.scanned}/${item.expected}")
             }
+            returning -> feedback.returning()
             item.scanned == item.expected -> feedback.success()
             else -> feedback.beep()
         }
@@ -320,6 +330,27 @@ class ReceivingFragment : Fragment() {
             .show()
     }
 
+    private fun showCommentDialog(item: ReceivingStore.Item) {
+        val input = EditText(requireContext()).apply {
+            setText(item.comment)
+            hint = "Коментар до артикулу"
+        }
+        AlertDialog.Builder(requireContext())
+            .setTitle("Коментар")
+            .setMessage("Артикул: ${item.article}")
+            .setView(input)
+            .setPositiveButton("Зберегти") { _, _ -> saveComment(item, input.text.toString()) }
+            .setNegativeButton("Скасувати", null)
+            .apply { if (item.comment.isNotEmpty()) setNeutralButton("Видалити") { _, _ -> saveComment(item, "") } }
+            .show()
+    }
+
+    private fun saveComment(item: ReceivingStore.Item, text: String) {
+        item.comment = text.trim().replace('\t', ' ').replace('\n', ' ')
+        ReceivingStore.save(requireContext())
+        adapter.notifyDataSetChanged()
+    }
+
     private fun showClearConfirmDialog() {
         if (items.isEmpty()) {
             requireContext().toast("Список вже порожній")
@@ -331,6 +362,7 @@ class ReceivingFragment : Fragment() {
             .setPositiveButton("Так, очистити") { _, _ ->
                 ReceivingStore.clear(requireContext())
                 indexByArticle.clear()
+                lastScanned = null
                 adapter.notifyDataSetChanged()
                 updateStatus()
                 requireContext().toast("✓ Список очищено")
@@ -342,19 +374,20 @@ class ReceivingFragment : Fragment() {
     private fun showItemOptionsDialog(position: Int) {
         val item = items.getOrNull(position) ?: return
         val ctx = requireContext()
-        val options = arrayOf("📋 Скопіювати артикул", "📦 Знайти комірку", "📐 Розмірна сітка", "🌐 Знайти в інтернеті", "🔄 Скинути лічильник")
+        val options = arrayOf("📋 Скопіювати артикул", "💬 Коментар", "📦 Знайти комірку", "📐 Розмірна сітка", "🌐 Знайти в інтернеті", "🔄 Скинути лічильник")
         AlertDialog.Builder(ctx)
             .setTitle(item.article)
             .setItems(options) { _, which ->
                 when (which) {
                     0 -> ctx.copyArticle(item.article)
-                    1 -> {
+                    1 -> showCommentDialog(item)
+                    2 -> {
                         val cell = CellStore.snapshot?.cellsForFuzzy(item.article)?.firstOrNull()
                         if (cell != null) ctx.openCell(cell, item.article) else ctx.toast("Комірку не знайдено")
                     }
-                    2 -> ctx.openSizeGrid(Text.articleBase(item.article))
-                    3 -> ctx.searchInInternet(item.article)
-                    4 -> {
+                    3 -> ctx.openSizeGrid(Text.articleBase(item.article))
+                    4 -> ctx.searchInInternet(item.article)
+                    5 -> {
                         item.scanned = 0
                         ReceivingStore.save(requireContext())
                         adapter.notifyDataSetChanged()
@@ -390,6 +423,10 @@ class ReceivingFragment : Fragment() {
 
             val scannedText = view.findViewById<TextView>(R.id.scannedTextView)
             view.findViewById<TextView>(R.id.articleTextView)?.text = item.article
+            view.findViewById<TextView>(R.id.commentTextView)?.apply {
+                text = "💬 ${item.comment}"
+                visibility = if (item.comment.isNotEmpty()) View.VISIBLE else View.GONE
+            }
             view.findViewById<TextView>(R.id.expectedTextView)?.text = item.expected.toString()
             scannedText?.text = item.scanned.toString()
             scannedText?.setOnClickListener { showEditScannedDialog(position) }

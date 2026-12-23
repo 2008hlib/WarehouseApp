@@ -183,6 +183,9 @@ class Feedback(context: Context) {
 
     fun success() = play(150) { tone.startTone(ToneGenerator.TONE_PROP_ACK, 150) }
 
+    /** М'який одиночний тон: «цей артикул уже сканували раніше». */
+    fun returning() = play(200) { tone.startTone(ToneGenerator.TONE_PROP_PROMPT, 200) }
+
     fun beep() = play(100) { tone.startTone(ToneGenerator.TONE_PROP_BEEP, 100) }
 
     fun warning() = play(200) {
