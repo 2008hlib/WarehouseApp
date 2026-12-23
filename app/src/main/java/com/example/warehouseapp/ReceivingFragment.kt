@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
+import android.util.Log
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
@@ -19,6 +20,10 @@ import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.Fragment
 
 class ReceivingFragment : Fragment() {
+
+    private companion object {
+        const val TAG = "Receiving"
+    }
 
     private lateinit var menuButton: ImageButton
     private lateinit var loadExcelButton: ImageButton
@@ -163,6 +168,9 @@ class ReceivingFragment : Fragment() {
             if (barcode.isNotEmpty()) ReceivingStore.barcodes[barcode] = items[index].article
         }
 
+        Log.d(TAG, "import: rows=${rows.size} items=${items.size} barcodes=${ReceivingStore.barcodes.size} " +
+                "noQuantity=$noQuantity noArticle=$noArticle first=${rows.firstOrNull()}")
+
         ReceivingStore.save(requireContext())
         adapter.notifyDataSetChanged()
         updateStatus()
@@ -194,6 +202,8 @@ class ReceivingFragment : Fragment() {
 
     private fun handleScan(input: String) {
         val normalized = Text.barcode(input)
+        Log.d(TAG, "scan: raw='$input' normalized='$normalized' inFile=${ReceivingStore.articleForBarcode(normalized)} " +
+                "fileBarcodes=${ReceivingStore.barcodes.size} items=${items.size}")
 
         // 1. Штрихкод із завантаженого файлу → артикул → позиція (миттєво)
         ReceivingStore.articleForBarcode(normalized)?.let { article ->
@@ -216,7 +226,10 @@ class ReceivingFragment : Fragment() {
             if (view == null) return@resolveBarcode
             if (article == null) {
                 feedback.error()
-                requireContext().toast("❌ Не знайдено: $normalized")
+                requireContext().toast(
+                    "❌ Не знайдено: $normalized (у файлі штрих-кодів: ${ReceivingStore.barcodes.size}, " +
+                            "позицій: ${items.size})", long = true
+                )
                 return@resolveBarcode
             }
             val index = findInList(article)
