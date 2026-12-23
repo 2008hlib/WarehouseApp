@@ -108,6 +108,13 @@ object CellStore {
     private val listeners = mutableListOf<() -> Unit>()
     private val readyCallbacks = mutableListOf<() -> Unit>()
 
+    /** Коментарі до папок: ім'я групи → текст. Оновлюється власним слухачем. */
+    @Volatile var groupComments: Map<String, String> = emptyMap()
+        private set
+
+    private var groupRef: DatabaseReference? = null
+    private var groupListener: ValueEventListener? = null
+
     private var registeredCode: String? = null
     private var registeredRef: DatabaseReference? = null
     private var valueListener: ValueEventListener? = null
@@ -142,12 +149,44 @@ object CellStore {
         registeredRef = ref
         valueListener = listener
         ref.addValueEventListener(listener)
+
+        val gRef = FirebaseManager.groupCommentsRef
+        val gListener = object : ValueEventListener {
+            override fun onDataChange(data: DataSnapshot) {
+                val map = HashMap<String, String>()
+                for (child in data.children) {
+                    val key = child.key ?: continue
+                    val text = child.value?.toString().orEmpty()
+                    if (text.isNotEmpty()) map[key] = text
+                }
+                groupComments = map
+                Bg.ui { if (code == registeredCode) listeners.toList().forEach { it() } }
+            }
+
+            override fun onCancelled(error: DatabaseError) {
+                Log.e(TAG, "Group comments listener cancelled", error.toException())
+            }
+        }
+        groupRef = gRef
+        groupListener = gListener
+        gRef.addValueEventListener(gListener)
+    }
+
+    /** Коментар до папки; порожній текст видаляє коментар. */
+    fun setGroupComment(group: String, comment: String) {
+        val key = group.replace(Regex("[.$#\\[\\]/]"), "_")
+        val ref = FirebaseManager.groupCommentsRef.child(key)
+        if (comment.isEmpty()) ref.removeValue() else ref.setValue(comment)
     }
 
     private fun stop() {
         val ref = registeredRef
         val listener = valueListener
         if (ref != null && listener != null) ref.removeEventListener(listener)
+        groupRef?.let { r -> groupListener?.let { r.removeEventListener(it) } }
+        groupRef = null
+        groupListener = null
+        groupComments = emptyMap()
         registeredRef = null
         valueListener = null
         registeredCode = null

@@ -33,6 +33,10 @@ object FirebaseManager {
     val cellsRef: DatabaseReference
         get() = warehouseRef.child("cells")
 
+    /** Коментарі до папок (груп комірок): ім'я групи → текст. */
+    val groupCommentsRef: DatabaseReference
+        get() = warehouseRef.child("group_comments")
+
     private val barcodeMappingRef: DatabaseReference
         get() = warehouseRef.child("barcode_mapping")
 

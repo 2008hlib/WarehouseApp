@@ -108,11 +108,8 @@ class CellsFragment : Fragment() {
         }
         cellsListView.setOnItemLongClickListener { _, _, position, _ ->
             when (val row = adapter.rowAt(position) ?: return@setOnItemLongClickListener true) {
-                is Row.Header -> {
-                    // Довге натискання на групу: вибрати (або зняти вибір з) усіх комірок групи
-                    if (!isSelectionMode) startSelectionMode()
-                    toggleGroupSelection(row.cells)
-                }
+                is Row.Header ->
+                    if (isSelectionMode) toggleGroupSelection(row.cells) else showGroupMenu(row)
                 is Row.Item -> {
                     if (!isSelectionMode) startSelectionMode()
                     toggleCellSelection(row.cell.id)
@@ -304,6 +301,45 @@ class CellsFragment : Fragment() {
         backCallback.isEnabled = filterArticle != null
     }
 
+    private fun showGroupMenu(row: Row.Header) {
+        val hasComment = CellStore.groupComments[row.name].orEmpty().isNotEmpty()
+        val options = arrayOf(
+            if (hasComment) "💬 Змінити коментар до папки" else "💬 Коментар до папки",
+            "☑ Вибрати всі комірки папки"
+        )
+        AlertDialog.Builder(requireContext())
+            .setTitle("Папка ${row.name}")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> showGroupCommentDialog(row.name)
+                    1 -> {
+                        startSelectionMode()
+                        toggleGroupSelection(row.cells)
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun showGroupCommentDialog(group: String) {
+        val current = CellStore.groupComments[group].orEmpty()
+        val input = EditText(requireContext()).apply {
+            setText(current)
+            hint = "Коментар до папки"
+            setSelection(text.length)
+        }
+        AlertDialog.Builder(requireContext())
+            .setTitle("Коментар до папки $group")
+            .setMessage("Коментар стосується папки, а не окремих комірок")
+            .setView(input)
+            .setPositiveButton("Зберегти") { _, _ ->
+                CellStore.setGroupComment(group, input.text.toString().trim().replace('\n', ' '))
+            }
+            .setNegativeButton("Скасувати", null)
+            .apply { if (current.isNotEmpty()) setNeutralButton("Видалити") { _, _ -> CellStore.setGroupComment(group, "") } }
+            .show()
+    }
+
     private fun toggleGroup(name: String) {
         if (adapter.expandAll) return
         if (!expandedGroups.remove(name)) expandedGroups.add(name)
@@ -442,6 +478,11 @@ class CellsFragment : Fragment() {
 
             view.findViewById<TextView>(R.id.groupArrowTextView)?.text = if (open) "▾" else "▸"
             view.findViewById<TextView>(R.id.groupNameTextView)?.text = row.name
+            view.findViewById<TextView>(R.id.groupCommentTextView)?.apply {
+                val comment = CellStore.groupComments[row.name].orEmpty()
+                text = comment
+                visibility = if (comment.isEmpty()) View.GONE else View.VISIBLE
+            }
             view.findViewById<TextView>(R.id.groupCountTextView)?.text = buildString {
                 append(row.cells.size)
                 if (selected > 0) append("  ✓ ").append(selected)
